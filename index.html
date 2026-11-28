@@ -5,13 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Tiramisu</title>
   <link rel="preload" href="fonts/fredoka-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin />
-  <link rel="stylesheet" href="fonts/fredoka.css?v=29" />
-
-  <link rel="stylesheet" href="vendor/katex/katex.min.css" />
-  <script defer src="vendor/katex/katex.min.js"></script>
-  <script defer src="vendor/katex/contrib/auto-render.min.js"></script>
+  <!-- self-hosted first; if the vendor/ or fonts/ folder is missing on the server, fall back to the CDN -->
+  <link rel="stylesheet" href="fonts/fredoka.css?v=29" onerror="this.onerror=null;this.href='https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600&display=swap'" />
+  <link rel="stylesheet" href="vendor/katex/katex.min.css" onerror="this.onerror=null;this.href='https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css'" />
+  <script src="vendor/katex/katex.min.js"></script>
+  <script src="vendor/katex/contrib/auto-render.min.js"></script>
   <script src="https://www.desmos.com/api/v1.11/calculator.js?apiKey=dcb31709b452b1cf9dc26972add0fda6"></script>
   <script src="vendor/supabase/supabase.js"></script>
+  <script>
+    /* if vendor/ is missing on the server, load the same libraries from the CDN */
+    (function () {
+      var CDN = 'https://cdn.jsdelivr.net/npm/';
+      function load(src) { return new Promise(function (ok, no) { var s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); }); }
+      window.__libsReady = (async function () {
+        try { if (!window.katex) await load(CDN + 'katex@0.16.11/dist/katex.min.js');
+              if (!window.renderMathInElement) await load(CDN + 'katex@0.16.11/dist/contrib/auto-render.min.js'); } catch (e) {}
+        try { if (!window.supabase) await load(CDN + '@supabase/supabase-js@2/dist/umd/supabase.js'); } catch (e) {}
+      })();
+    })();
+  </script>
 
   <style>
     :root { --bg:#fff; --panel:#fff; --soft:#f8f9fa; --border:#e5e7eb; --ink:#111; --muted:#6b7280; --shadow:0 4px 18px rgba(0,0,0,0.08); }
@@ -605,6 +617,26 @@
     #timerBar.up { background:var(--k); } #timerBar.up .tbtn { color:var(--wh); }
     .people:empty, .people:empty + .sep { display:none; }
   
+    /* ===== NUET bank ===== */
+    .nuet-back { position:fixed; inset:0; z-index:9000; display:none; align-items:center; justify-content:center; background:rgba(74,46,30,.28); }
+    .nuet-back.show { display:flex; animation:fadeIn .14s ease-out; }
+    .nuet-box { width:min(760px,94vw); max-height:92vh; overflow:auto; background:var(--wh); border:2px solid var(--k); box-shadow:0 4px 0 var(--k); border-radius:22px; padding:16px 18px; color:var(--tx); font-family:Fredoka,sans-serif; animation:setIn .2s var(--settle); }
+    .nuet-top { display:flex; align-items:center; gap:10px; } .nuet-top b { font-size:18px; font-weight:600; flex:1; }
+    .nuet-top select { font:500 14px Fredoka,sans-serif; border:2px solid var(--k); border-radius:10px; padding:4px 8px; background:var(--wh); color:var(--tx); }
+    .nuet-pick { display:flex; flex-direction:column; gap:12px; margin-top:14px; }
+    .nuet-drop { display:flex; flex-direction:column; align-items:center; gap:6px; padding:34px 16px; border:2px dashed var(--k); border-radius:18px; cursor:pointer; text-align:center; font-size:16px; }
+    .nuet-drop small { color:#6E5A4C; font-size:13px; }
+    .nuet-count { margin:12px 0 8px; font-size:14px; color:#6E5A4C; }
+    #nuetImg { display:block; max-width:100%; max-height:52vh; margin:0 auto; border:2px solid var(--k); border-radius:12px; }
+    .nuet-ans { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+    .nuet-ans button { all:unset; cursor:pointer; flex:1; min-width:52px; height:48px; display:flex; align-items:center; justify-content:center; font:600 18px Fredoka,sans-serif; background:var(--wh); color:var(--tx); border:2px solid var(--k); border-radius:14px; box-shadow:0 3px 0 var(--k); transform-origin:50% 100%; transition:translate .26s var(--settle), scale .26s var(--settle), box-shadow .26s var(--settle); }
+    .nuet-ans button:active { translate:0 2px; scale:1.025 .92; box-shadow:0 0 0 var(--k); transition-duration:.08s; }
+    .nuet-ans button.nk { flex:.8; font-size:14px; font-weight:500; }
+    .nuet-hint { margin:10px 0 0; font-size:12px; color:#6E5A4C; text-align:center; }
+    .nuet-photo { display:block; max-width:100%; max-height:calc(100vh - 480px); min-height:160px; object-fit:contain; border-radius:10px; }
+    .question-card.nuet #qChoices { display:flex !important; gap:8px; }
+    .question-card.nuet .choice-chip { flex:1; justify-content:center; padding:6px 0; min-height:0; }
+    .question-card.nuet .choice-chip > span:last-child { display:none; }
     /* ================= MOTION — soft, settles, no spring ================= */
     :root { --settle:cubic-bezier(.22,.8,.3,1); }
     /* press: soft squash onto the shadow, no rebound (softness is read from deformation) */
@@ -715,6 +747,8 @@
 </div>
 
 <div class="menu" id="moreMenu" role="menu">
+  <div class="menu-head">NUET</div>
+  <button class="mi" id="openNuetBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M12 9v6M9 12h6"/></svg><span>Add NUET questions</span></button>
   <div class="menu-head">This board</div>
   <button class="mi" id="tabPhotosBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M4 16l5-5 4 4 2.5-2.5L20 17"/></svg><span>Photos <span class="mut">(<span id="photoCount">0</span>)</span></span></button>
   <button class="mi" id="replayBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 108-8c-2.5 0-4.6 1.1-6 2.8"/><path d="M4 3.5V7h3.5"/></svg><span>Replay the board</span></button>
@@ -988,6 +1022,25 @@
   </div>
 </div>
 
+<div class="nuet-back" id="nuetModal">
+  <div class="nuet-box">
+    <div class="nuet-top"><b>Add NUET questions</b>
+      <select id="nuetSection"><option>Math</option><option>Critical thinking</option><option>Problem solving</option></select>
+      <button class="tbtn bordered" id="nuetClose">Done</button></div>
+    <div id="nuetPick" class="nuet-pick">
+      <label class="nuet-drop"><input type="file" id="nuetFiles" accept="image/*" multiple hidden>
+        <span>Choose photos, drop them here, or paste one (Ctrl+V)</span><small>One photo = one question. They're saved on this device only.</small></label>
+      <button class="tbtn bordered" id="nuetDelBtn">Delete the current NUET question</button>
+    </div>
+    <div id="nuetStep" style="display:none">
+      <p class="nuet-count" id="nuetCount"></p>
+      <img id="nuetImg" alt="question photo">
+      <div class="nuet-ans"><button data-ans="A">A</button><button data-ans="B">B</button><button data-ans="C">C</button><button data-ans="D">D</button><button data-ans="E">E</button>
+        <button data-ans="" class="nk">No key</button><button id="nuetSkip" class="nk">Skip</button></div>
+      <p class="nuet-hint">Keys: A–E or 1–5 save and go to the next photo · → skips</p>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script src="config.js"></script>

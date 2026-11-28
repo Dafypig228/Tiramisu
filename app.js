@@ -97,8 +97,15 @@
     t.textContent = msg; t.classList.add('show');
     clearTimeout(t._id); t._id = setTimeout(() => t.classList.remove('show'), 2200);
   }
+  const mathWaiting = new Set();
   function renderMath(el) {
-    if (window.renderMathInElement) {
+    if (!el) return;
+    if (!window.renderMathInElement) {
+      mathWaiting.add(el);
+      if (window.__libsReady && !renderMath._hooked) { renderMath._hooked = true; window.__libsReady.then(() => { const els = [...mathWaiting]; mathWaiting.clear(); els.forEach(e => { if (e.isConnected && window.renderMathInElement) renderMath(e); }); }); }
+      return;
+    }
+    {
       window.renderMathInElement(el, {
         delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
         throwOnError: false
@@ -905,6 +912,7 @@
       diagBox.innerHTML = '';
     }
 
+    document.getElementById('questionCard').classList.toggle('nuet', !!q.photo);
     const choicesEl = document.getElementById('qChoices');
     const gridEl = document.getElementById('qGridIn');
     if (q.type === 'mcq') {
@@ -1023,6 +1031,7 @@
     const q = currentQ();
     if (q.type === 'mcq') {
       if (!picked) { toast('Pick an answer first: tap its letter'); return; }
+      if (!q.answer) { toast('No answer key saved for this one'); return; }
       const ok = picked === q.answer;
       setAnswer({ pick: picked, result: ok ? 'correct' : 'wrong' });
       recordAnswer(q, ok, picked);
@@ -1367,12 +1376,19 @@
     return { x: Math.min(o.x, o.x + o.w), y: Math.min(o.y, o.y + o.h), w: Math.abs(o.w), h: Math.abs(o.h) };
   }
 
-  function hitTest(pt, ok) {
+  function hitTest(pt, ok, edgesOnly) {
     const tol = 11 / cam.z;
     for (let i = objects.length - 1; i >= 0; i--) {
       const o = objects[i];
       if (ok && !ok(o)) continue;
       if (o.type === 'stroke') { if (o.points.some(p => Math.hypot(p.x - pt.x, p.y - pt.y) < tol)) return o; }
+      else if (o.type === 'line' || o.type === 'poly') { // grab the drawn edges (or the inside of a closed shape), not the whole box
+        const V = o.type === 'line' ? [{ x: o.x, y: o.y }, { x: o.x + o.w, y: o.y + o.h }] : polyWorld(o), m = V.length;
+        let hit = false;
+        for (let k = 0; k < m - (o.type === 'poly' && o.closed ? 0 : 1) && !hit; k++) { const A = V[k], B = V[(k + 1) % m], ab = vsub(B, A), L2 = ab.x * ab.x + ab.y * ab.y || 1, t = Math.max(0, Math.min(1, ((pt.x - A.x) * ab.x + (pt.y - A.y) * ab.y) / L2)); hit = vdist(pt, vadd(A, vmul(ab, t))) < tol; }
+        if (!hit && !edgesOnly && o.type === 'poly' && o.closed) { let inside = false; for (let a = 0, b = m - 1; a < m; b = a++) { if ((V[a].y > pt.y) !== (V[b].y > pt.y) && pt.x < (V[b].x - V[a].x) * (pt.y - V[a].y) / (V[b].y - V[a].y) + V[a].x) inside = !inside; } hit = inside; }
+        if (hit) return o;
+      }
       else if (o.type === 'grid') {
         // a grid is only grabbed by its edge, so you can still draw and lasso on top of it
         const b = getBounds(o), t2 = tol * 1.4;
@@ -1389,24 +1405,237 @@
     return pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h;
   }
 
+  /* ==================== SMART SNAP (hold still at the end of a stroke) ====================
+     line → straight line (angle locks to 0/45/90°, ends stick to nearby corners/centres/grid)
+     closed loop → circle / ellipse, or the real polygon found from its corners (ShortStraw):
+       triangles keep their shape, near-right angles become exact (marked), near-equal sides become equal;
+       four corners become rectangle / square / parallelogram / rhombus / trapezoid / any quadrilateral
+     open zig-zag of straight pieces → clean polyline (angles, broken lines) */
+  const SNAP_ANG = 7 * Math.PI / 180;
+  const vsub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y }), vadd = (a, b) => ({ x: a.x + b.x, y: a.y + b.y }), vmul = (a, k) => ({ x: a.x * k, y: a.y * k });
+  const vlen = (a) => Math.hypot(a.x, a.y), vdist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const vrot = (a, t) => ({ x: a.x * Math.cos(t) - a.y * Math.sin(t), y: a.x * Math.sin(t) + a.y * Math.cos(t) });
+  function angAt(prev, v, next) { const a = vsub(prev, v), b = vsub(next, v); return Math.acos(Math.max(-1, Math.min(1, (a.x * b.x + a.y * b.y) / ((vlen(a) * vlen(b)) || 1)))); }
+  function dirDiff(a, b) { let d = Math.abs(Math.atan2(a.y, a.x) - Math.atan2(b.y, b.x)) % Math.PI; return Math.min(d, Math.PI - d); } // 0 = parallel
+  function axisTurn(v) { // rotation that puts v exactly on the nearest axis, or 0 if it is not close to one
+    const t = Math.atan2(v.y, v.x), q = Math.round(t / (Math.PI / 2)) * (Math.PI / 2);
+    return Math.abs(t - q) < 5 * Math.PI / 180 ? q - t : 0;
+  }
+  function rotAll(vs, t) { if (!t) return vs; const c = centroid(vs); return vs.map(v => vadd(c, vrot(vsub(v, c), t))); }
+  function centroid(vs) { return vmul(vs.reduce((s, v) => vadd(s, v), { x: 0, y: 0 }), 1 / vs.length); }
+  function resample(pts, n, closed) {
+    const P = closed ? [...pts, pts[0]] : pts; let total = 0;
+    for (let i = 1; i < P.length; i++) total += vdist(P[i], P[i - 1]);
+    const S = total / (closed ? n : n - 1); if (!S) return null;
+    const out = [{ ...P[0] }]; let acc = 0, prev = P[0];
+    for (let i = 1; i < P.length && out.length < n; i++) {
+      let cur = P[i], d = vdist(prev, cur);
+      while (acc + d >= S && out.length < n) { const t = (S - acc) / d, q = { x: prev.x + (cur.x - prev.x) * t, y: prev.y + (cur.y - prev.y) * t }; out.push(q); prev = q; d = vdist(prev, cur); acc = 0; }
+      acc += d; prev = cur;
+    }
+    while (out.length < n) out.push({ ...P[P.length - 1] });
+    return out;
+  }
+  function findCorners(R, closed) { // ShortStraw: corners are where the "straw" (chord over a short window) gets short
+    const n = R.length, W = 3, at = (i) => R[closed ? (i + n) % n : Math.max(0, Math.min(n - 1, i))];
+    const straw = R.map((_, i) => vdist(at(i - W), at(i + W)));
+    const sorted = [...straw].sort((a, b) => a - b), thr = sorted[Math.floor(n / 2)] * 0.92;
+    let cs = [];
+    for (let i = closed ? 0 : W; i < (closed ? n : n - W); i++) {
+      if (straw[i] >= thr) continue;
+      let lo = i, best = i; while (i < (closed ? n : n - W) && straw[i] < thr) { if (straw[i] < straw[best]) best = i; i++; }
+      cs.push(best); void lo;
+    }
+    if (closed && cs.length > 1 && cs[0] + n - cs[cs.length - 1] < W * 2) { const a = cs[0], b = cs.pop(); cs[0] = straw[a] < straw[b] ? a : b; }
+    if (!closed) cs = [0, ...cs.filter(i => i > 2 && i < n - 3), n - 1];
+    // drop corners that are nearly straight (angle > 150°)
+    let changed = true;
+    while (changed && cs.length > (closed ? 3 : 2)) {
+      changed = false;
+      for (let k = 0; k < cs.length; k++) {
+        if (!closed && (k === 0 || k === cs.length - 1)) continue;
+        const pv = R[cs[(k - 1 + cs.length) % cs.length]], v = R[cs[k]], nx = R[cs[(k + 1) % cs.length]];
+        if (angAt(pv, v, nx) > 150 * Math.PI / 180) { cs.splice(k, 1); changed = true; break; }
+      }
+    }
+    return cs;
+  }
+  function straightRatio(R, i, k, closed) { // path length between two indices / chord
+    const n = R.length; let len = 0, a = i;
+    while (a !== k) { const b = closed ? (a + 1) % n : a + 1; len += vdist(R[a], R[b]); a = b; if (!closed && a >= n - 1 && a !== k) break; }
+    return len / (vdist(R[i], R[k]) || 1);
+  }
+  function snapMagnets(excludeId) { // points worth sticking to
+    const out = [];
+    for (const o of objects) {
+      if (!o || o.id === excludeId) continue;
+      if (o.type === 'line' || o.type === 'arrow') { out.push({ x: o.x, y: o.y }, { x: o.x + o.w, y: o.y + o.h }); }
+      else if (o.type === 'poly') polyWorld(o).forEach(v => out.push(v));
+      else if (o.type === 'circle') { const b = getBounds(o); out.push({ x: b.x + b.w / 2, y: b.y + b.h / 2 }); }
+      else if (o.type === 'rightTriangle') { const b = getBounds(o); out.push({ x: b.x, y: b.y }, { x: b.x, y: b.y + b.h }, { x: b.x + b.w, y: b.y + b.h }); }
+      else if (o.type === 'isoTriangle') { const b = getBounds(o); out.push({ x: b.x + b.w / 2, y: b.y }, { x: b.x, y: b.y + b.h }, { x: b.x + b.w, y: b.y + b.h }); }
+      else if (o.type === 'gpt') out.push({ x: o.x, y: o.y });
+    }
+    return out;
+  }
+  function nearestMagnet(p, mags, tol) { let best = null, bd = tol; for (const m of mags) { const d = vdist(p, m); if (d < bd) { bd = d; best = m; } } return best; }
+  function stickVertices(vs, excludeId) {
+    // on a grid: every corner goes to its grid point; elsewhere: the whole shape slides so its closest corner meets a nearby point
+    const g = vs.map(v => snapToGrid(v));
+    if (g.every(Boolean)) return g.map(q => ({ x: q.x, y: q.y }));
+    const mags = snapMagnets(excludeId), tol = 18 / cam.z; let best = null;
+    for (const v of vs) { const m = nearestMagnet(v, mags, tol); if (m && (!best || vdist(v, m) < best.d)) best = { d: vdist(v, m), dx: m.x - v.x, dy: m.y - v.y }; }
+    return best ? vs.map(v => ({ x: v.x + best.dx, y: v.y + best.dy })) : vs;
+  }
+  function regularTriangle(vs) {
+    vs = rotAll(vs, (() => { for (let i = 0; i < 3; i++) { const t = axisTurn(vsub(vs[(i + 1) % 3], vs[i])); if (t) return t; } return 0; })());
+    const right = [];
+    for (let i = 0; i < 3; i++) {
+      const A = vs[(i + 2) % 3], B = vs[i], C = vs[(i + 1) % 3];
+      if (Math.abs(angAt(A, B, C) - Math.PI / 2) < SNAP_ANG) { // Thales: move B onto the circle with diameter AC
+        const M = vmul(vadd(A, C), 0.5), r = vdist(A, C) / 2, d = vsub(B, M), L = vlen(d) || 1;
+        vs[i] = vadd(M, vmul(d, r / L)); right.push(i); break;
+      }
+    }
+    const side = (i) => vdist(vs[(i + 1) % 3], vs[(i + 2) % 3]); // side opposite vertex i
+    const s = [side(0), side(1), side(2)], close = (a, b) => Math.abs(a - b) / Math.max(a, b) < 0.06;
+    if (!right.length && close(s[0], s[1]) && close(s[1], s[2])) { // equilateral on the flattest side
+      let base = 0, flat = Infinity;
+      for (let i = 0; i < 3; i++) { const e = vsub(vs[(i + 2) % 3], vs[(i + 1) % 3]), f = Math.abs(Math.atan2(e.y, e.x)) % Math.PI; const ff = Math.min(f, Math.PI - f); if (ff < flat) { flat = ff; base = i; } }
+      const P = vs[(base + 1) % 3], Q = vs[(base + 2) % 3], M = vmul(vadd(P, Q), 0.5), e = vsub(Q, P), nrm = { x: -e.y, y: e.x };
+      const sign = Math.sign((vs[base].x - M.x) * nrm.x + (vs[base].y - M.y) * nrm.y) || 1;
+      vs[base] = vadd(M, vmul(nrm, sign * Math.sqrt(3) / 2));
+    } else {
+      for (let i = 0; i < 3; i++) { // apex i has equal sides around it → put it on the base's perpendicular bisector
+        const a = s[(i + 1) % 3], b = s[(i + 2) % 3];
+        if (close(a, b) && !(right.length && right[0] !== i && false)) {
+          if (right.length && right[0] !== i) continue; // a right triangle can only be isosceles at the right angle
+          const P = vs[(i + 1) % 3], Q = vs[(i + 2) % 3], M = vmul(vadd(P, Q), 0.5), e = vsub(Q, P), L = vlen(e) || 1, nrm = { x: -e.y / L, y: e.x / L };
+          const h = (vs[i].x - M.x) * nrm.x + (vs[i].y - M.y) * nrm.y;
+          vs[i] = vadd(M, vmul(nrm, right.length ? Math.sign(h) * L / 2 : h));
+          break;
+        }
+      }
+    }
+    return { vs, right };
+  }
+  function regularQuad(vs) {
+    const e = [0, 1, 2, 3].map(i => vsub(vs[(i + 1) % 4], vs[i])), c = centroid(vs);
+    const angs = [0, 1, 2, 3].map(i => angAt(vs[(i + 3) % 4], vs[i], vs[(i + 1) % 4]));
+    const near = (a, b, tol) => Math.abs(a - b) / Math.max(a, b) < tol;
+    const par02 = dirDiff(e[0], e[2]) < SNAP_ANG * 1.3, par13 = dirDiff(e[1], e[3]) < SNAP_ANG * 1.3;
+    if (angs.every(a => Math.abs(a - Math.PI / 2) < SNAP_ANG * 1.6)) { // rectangle / square
+      let u = vsub(e[0], vmul(e[2], 1)); u = vmul(u, 0.5); // average of opposite sides (e2 runs backwards)
+      let t = Math.atan2(u.y, u.x); t += axisTurn(u);
+      let w = (vlen(e[0]) + vlen(e[2])) / 2, h = (vlen(e[1]) + vlen(e[3])) / 2;
+      if (near(w, h, 0.08)) w = h = (w + h) / 2;
+      const ux = { x: Math.cos(t), y: Math.sin(t) }, uy0 = { x: -ux.y, y: ux.x };
+      const turn = Math.sign(e[0].x * e[1].y - e[0].y * e[1].x) || 1, uy = vmul(uy0, turn);
+      const v0 = vsub(vsub(c, vmul(ux, w / 2)), vmul(uy, h / 2));
+      return { vs: [v0, vadd(v0, vmul(ux, w)), vadd(vadd(v0, vmul(ux, w)), vmul(uy, h)), vadd(v0, vmul(uy, h))], right: [], kind: w === h ? 'square' : 'rectangle' };
+    }
+    if (par02 && par13) { // parallelogram / rhombus
+      let a = vmul(vsub(e[0], e[2]), 0.5), b = vmul(vsub(e[1], e[3]), 0.5);
+      if (near(vlen(a), vlen(b), 0.08)) { const L = (vlen(a) + vlen(b)) / 2; a = vmul(a, L / vlen(a)); b = vmul(b, L / vlen(b)); }
+      const t = axisTurn(a) || axisTurn(b); a = vrot(a, t); b = vrot(b, t);
+      const v0 = vsub(c, vmul(vadd(a, b), 0.5));
+      return { vs: [v0, vadd(v0, a), vadd(vadd(v0, a), b), vadd(v0, b)], right: [], kind: 'parallelogram' };
+    }
+    if (par02 || par13) { // trapezoid: the parallel pair becomes exactly parallel
+      const k = par02 ? 0 : 1, A = vs[k], B = vs[k + 1], C = vs[k + 2], D = vs[(k + 3) % 4];
+      let d = vsub(vsub(B, A), vsub(D, C)); d = vmul(d, 1 / (vlen(d) || 1)); d = vrot(d, axisTurn(d));
+      const m1 = vmul(vadd(A, B), 0.5), m2 = vmul(vadd(C, D), 0.5), L1 = vdist(A, B), L2 = vdist(C, D);
+      const n = { x: -d.y, y: d.x }, gap = (m2.x - m1.x) * n.x + (m2.y - m1.y) * n.y;
+      let shift = (m2.x - m1.x) * d.x + (m2.y - m1.y) * d.y;
+      const A2 = vsub(m1, vmul(d, L1 / 2)), B2 = vadd(m1, vmul(d, L1 / 2));
+      const legA = vdist(A, D), legB = vdist(B, C), right = [];
+      if (near(legA, legB, 0.08)) shift = 0; // isosceles trapezoid
+      let D2 = vadd(vadd(m1, vmul(n, gap)), vmul(d, shift - L2 / 2)), C2 = vadd(vadd(m1, vmul(n, gap)), vmul(d, shift + L2 / 2));
+      if (Math.abs(angAt(B2, A2, D2) - Math.PI / 2) < SNAP_ANG) { const off = (A2.x - D2.x) * d.x + (A2.y - D2.y) * d.y; D2 = vadd(D2, vmul(d, off)); C2 = vadd(C2, vmul(d, off)); right.push(0, 3); }
+      else if (Math.abs(angAt(A2, B2, C2) - Math.PI / 2) < SNAP_ANG) { const off = (B2.x - C2.x) * d.x + (B2.y - C2.y) * d.y; D2 = vadd(D2, vmul(d, off)); C2 = vadd(C2, vmul(d, off)); right.push(1, 2); }
+      const out = [A2, B2, C2, D2], shiftIdx = (i) => (i + k) % 4, res = [];
+      for (let i = 0; i < 4; i++) res[shiftIdx(i)] = out[i];
+      return { vs: res, right: right.map(shiftIdx), kind: 'trapezoid' };
+    }
+    const right = []; // any quadrilateral: keep the corners, square up near-right angles one at a time is risky, so only mark them
+    return { vs: rotAll(vs, axisTurn(e[0]) || axisTurn(e[1]) || axisTurn(e[2]) || axisTurn(e[3])), right, kind: 'quad' };
+  }
+  function makePoly(stroke, vs, closed, right) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const v of vs) { minX = Math.min(minX, v.x); minY = Math.min(minY, v.y); maxX = Math.max(maxX, v.x); maxY = Math.max(maxY, v.y); }
+    const w = Math.max(1e-3, maxX - minX), h = Math.max(1e-3, maxY - minY);
+    return { id: stroke.id, own: stroke.own, type: 'poly', onDiagram: stroke.onDiagram, closed, right: right || [],
+      x: minX, y: minY, w, h, vs: vs.map(v => [(v.x - minX) / w, (v.y - minY) / h]), color: stroke.color, width: stroke.width };
+  }
+  function polyWorld(o) { return (o.vs || []).map(([u, v]) => ({ x: o.x + u * o.w, y: o.y + v * o.h })); }
+  function drawPoly(o, c) {
+    const V = polyWorld(o); if (V.length < 2) return;
+    c.strokeStyle = o.color; c.lineWidth = o.width || 2.5; c.lineJoin = 'round'; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(V[0].x, V[0].y); for (let i = 1; i < V.length; i++) c.lineTo(V[i].x, V[i].y); if (o.closed) c.closePath(); c.stroke();
+    for (const i of (o.right || [])) { // right-angle mark
+      const n = V.length, B = V[i], A = V[(i - 1 + n) % n], C = V[(i + 1) % n];
+      if (!o.closed && (i === 0 || i === n - 1)) continue;
+      const s = Math.min(14, vdist(A, B) * 0.22, vdist(B, C) * 0.22), ua = vmul(vsub(A, B), 1 / (vdist(A, B) || 1)), uc = vmul(vsub(C, B), 1 / (vdist(C, B) || 1));
+      const p1 = vadd(B, vmul(ua, s)), p3 = vadd(B, vmul(uc, s)), p2 = vadd(p1, vmul(uc, s));
+      c.save(); c.lineWidth = Math.max(1.4, (o.width || 2.5) * 0.6); c.beginPath(); c.moveTo(p1.x, p1.y); c.lineTo(p2.x, p2.y); c.lineTo(p3.x, p3.y); c.stroke(); c.restore();
+    }
+  }
   function trySnap(stroke) {
-    const pts = stroke.points; if (pts.length < 6) return null;
+    const pts = stroke.points; if (!pts || pts.length < 6) return null;
     const f = pts[0], l = pts[pts.length - 1];
     let len = 0, minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (let i = 0; i < pts.length; i++) {
-      if (i > 0) len += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      if (i > 0) len += vdist(pts[i], pts[i - 1]);
       minX = Math.min(minX, pts[i].x); minY = Math.min(minY, pts[i].y); maxX = Math.max(maxX, pts[i].x); maxY = Math.max(maxY, pts[i].y);
     }
-    const direct = Math.hypot(l.x - f.x, l.y - f.y);
-    if (direct > 25 && len / direct < 1.12) { const a = snapToGrid(f) || f, z = snapToGrid(l) || l; return { id: stroke.id, own: stroke.own, type: 'line', onDiagram: stroke.onDiagram, x: a.x, y: a.y, w: z.x - a.x, h: z.y - a.y, color: stroke.color, width: stroke.width, dashed: false }; }
-    const bw = maxX - minX, bh = maxY - minY;
-    if (bw > 24 && bh > 24 && direct < Math.max(bw, bh) * 0.38) {
-      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, r = (bw + bh) / 4;
-      let err = 0; for (const p of pts) err += Math.abs(Math.hypot(p.x - cx, p.y - cy) - r);
-      if (err / pts.length < r * 0.2 && Math.abs(bw - bh) < Math.max(bw, bh) * 0.32) return { id: stroke.id, own: stroke.own, type: 'circle', onDiagram: stroke.onDiagram, x: cx - r, y: cy - r, w: r * 2, h: r * 2, color: stroke.color, width: stroke.width };
-      return { id: stroke.id, own: stroke.own, type: 'isoTriangle', onDiagram: stroke.onDiagram, x: minX, y: minY, w: bw, h: bh, color: stroke.color, width: stroke.width };
+    const direct = vdist(f, l), bw = maxX - minX, bh = maxY - minY, diag = Math.hypot(bw, bh);
+    const base = { id: stroke.id, own: stroke.own, onDiagram: stroke.onDiagram, color: stroke.color, width: stroke.width };
+    // 1. straight line
+    if (direct > 25 && len / direct < 1.12) {
+      const mags = snapMagnets(stroke.id), tol = 18 / cam.z;
+      let a = nearestMagnet(f, mags, tol) || snapToGrid(f) || f, z = nearestMagnet(l, mags, tol) || snapToGrid(l) || l;
+      const zm = nearestMagnet(l, mags, tol) || snapToGrid(l);
+      if (!zm) { const v = vsub(z, a), t = Math.atan2(v.y, v.x), q = Math.round(t / (Math.PI / 4)) * (Math.PI / 4); if (Math.abs(t - q) < 4 * Math.PI / 180) z = vadd(a, vrot(v, q - t)); }
+      return { ...base, type: 'line', x: a.x, y: a.y, w: z.x - a.x, h: z.y - a.y, dashed: false };
     }
-    return null;
+    if (diag * cam.z < 40) return null;
+    const closed = direct < Math.max(bw, bh) * 0.3;
+    const R0 = resample(pts, 64, closed); if (!R0) return null;
+    const R = R0.map((p, i) => { // light smoothing so hand shake doesn't look like curves or corners
+      const n = R0.length, a = R0[closed ? (i - 1 + n) % n : Math.max(0, i - 1)], c = R0[closed ? (i + 1) % n : Math.min(n - 1, i + 1)];
+      return (!closed && (i === 0 || i === n - 1)) ? p : { x: (a.x + 2 * p.x + c.x) / 4, y: (a.y + 2 * p.y + c.y) / 4 };
+    });
+    const cs = findCorners(R, closed);
+    // 2. circle / ellipse (smooth loop, no real corners)
+    if (closed && cs.length <= 2 && bw > 24 && bh > 24) {
+      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, rx = bw / 2, ry = bh / 2;
+      let err = 0; for (const p of R) err += Math.abs(Math.hypot((p.x - cx) / rx, (p.y - cy) / ry) - 1);
+      if (err / R.length < 0.13) {
+        let C = { x: cx, y: cy }; const m = nearestMagnet(C, snapMagnets(stroke.id), 18 / cam.z) || snapToGrid(C); if (m) C = { x: m.x, y: m.y };
+        let w = bw, h = bh; if (Math.abs(bw - bh) < Math.max(bw, bh) * 0.15) w = h = (bw + bh) / 2;
+        return { ...base, type: 'circle', x: C.x - w / 2, y: C.y - h / 2, w, h };
+      }
+    }
+    // 3. polygon from corners — every side must be straight-ish
+    let idx = cs;
+    if (closed && idx.length < 3) return null;
+    for (let k = 0; k < idx.length - (closed ? 0 : 1); k++) if (straightRatio(R, idx[k], idx[(k + 1) % idx.length], closed) > 1.13) return null;
+    let vs = idx.map(i => ({ ...R[i] })), right = [];
+    if (!closed) {
+      if (vs.length < 3 || vs.length > 6 || diag * cam.z < 80) return null; // small open zig-zags are handwriting (7, L, Z…), leave them
+      for (let i = 1; i < vs.length; i++) if (vdist(vs[i], vs[i - 1]) * cam.z < 30) return null;
+      for (let i = 1; i < vs.length; i++) { // each piece locks to 0/45/90° when close, keeping its length
+        const v = vsub(vs[i], vs[i - 1]), t = Math.atan2(v.y, v.x), q = Math.round(t / (Math.PI / 4)) * (Math.PI / 4);
+        if (Math.abs(t - q) < 5 * Math.PI / 180) { const nv = vadd(vs[i - 1], vrot(v, q - t)), dx = nv.x - vs[i].x, dy = nv.y - vs[i].y; for (let k = i; k < vs.length; k++) vs[k] = { x: vs[k].x + dx, y: vs[k].y + dy }; }
+      }
+      for (let i = 1; i < vs.length - 1; i++) if (Math.abs(angAt(vs[i - 1], vs[i], vs[i + 1]) - Math.PI / 2) < SNAP_ANG) right.push(i);
+      vs = stickVertices(vs.map(v => nearestMagnet(v, snapMagnets(stroke.id), 18 / cam.z) || v), stroke.id);
+      return makePoly(stroke, vs, false, right);
+    }
+    if (vs.length === 3) ({ vs, right } = regularTriangle(vs));
+    else if (vs.length === 4) ({ vs, right } = regularQuad(vs));
+    else if (vs.length > 8) return null;
+    return makePoly(stroke, stickVertices(vs, stroke.id), true, right);
   }
 
   function renderBoard(targetCtx = ctx, skipCam = false) {
@@ -1448,6 +1677,8 @@
         targetCtx.strokeStyle = o.color; targetCtx.lineWidth = o.width || 2.5; targetCtx.lineJoin = 'round';
         targetCtx.beginPath(); targetCtx.moveTo(b.x, b.y); targetCtx.lineTo(b.x, b.y + b.h); targetCtx.lineTo(b.x + b.w, b.y + b.h); targetCtx.closePath(); targetCtx.stroke();
         const sq = Math.min(16, b.w * 0.22, b.h * 0.22); targetCtx.strokeRect(b.x, b.y + b.h - sq, sq, sq);
+      } else if (o.type === 'poly') {
+        drawPoly(o, targetCtx);
       } else if (o.type === 'isoTriangle') {
         const b = getBounds(o);
         targetCtx.strokeStyle = o.color; targetCtx.lineWidth = o.width || 2.5; targetCtx.lineJoin = 'round';
@@ -1972,7 +2203,7 @@
       </div>
       <div><h4>Gestures with the pen</h4>
         ${gl(GESTURE_PIC.scribble, 'Scribble to erase', 'Scratch back and forth over your ink. No need to switch to the eraser.', settings.scribbleErase === false)}
-        ${gl(GESTURE_PIC.snap, 'Hold still to snap', 'Draw a rough line, circle or triangle and keep the pen still at the end: it turns clean.', false)}
+        ${gl(GESTURE_PIC.snap, 'Hold still to snap', 'Draw a rough line, circle, triangle, square or any 4-sided shape and keep the pen still at the end: it turns clean. Near-right angles become exact, ends stick to nearby corners.', false)}
         ${gl(GESTURE_PIC.hold, 'Press and hold to react', 'Hold the pen still on empty board: reactions and "I’m lost here" open for the room.', settings.holdReact === false)}
         ${gl(GESTURE_PIC.space, 'Space + drag moves the board', `Or ${panWith}. Ctrl + scroll or pinch zooms.`, false)}
         ${gl(GESTURE_PIC.loop, 'Write over anything', 'Ink on the question and options is yours. Only letters and buttons are clickable.', false)}
@@ -2004,7 +2235,7 @@
     pen: [
       { id: 'scribble', when: () => settings.scribbleErase !== false, title: 'Scribble to erase', text: 'Scratch back and forth over your ink. It fades as you go, so you can stop.',
         demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="d-fade" d="M8 30c8-14 16-14 24-4s14 8 24-10" stroke="#2E6FB0" stroke-width="2.4"/><path class="d-draw" style="--len:150" d="M12 38l6-26 6 26 6-26 6 26 6-26 6 26" stroke="#D93A3A" stroke-width="2.2"/></svg>' },
-      { id: 'snap', title: 'Hold still to snap', text: 'Draw a rough triangle, line or circle and keep the pen still at the end. It turns clean.',
+      { id: 'snap', title: 'Hold still to snap', text: 'Draw a rough line, circle, triangle or 4-sided shape and keep the pen still at the end. It turns clean, and nearly-right angles become exact.',
         demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="d-rough" d="M12 38c5-9 11-20 19-29 5 8 12 18 21 29-13 2-27 1-40 0z" stroke="#2E6FB0" stroke-width="2.2"/><path class="d-clean" d="M12 38L31 9l21 29z" stroke="#2E6FB0" stroke-width="2.2"/><circle class="d-hold" cx="52" cy="38" r="5" stroke="#D93A3A" stroke-width="2"/></svg>' }
     ],
     select: [{ id: 'select', title: 'Loop to select', text: 'Draw a loop around ink. Then drag it, or use Duplicate, Copy, Delete.',
@@ -2088,7 +2319,7 @@
       renderBoard(); return;
     }
     if (tool === 'eraser') {
-      const hit = hitTest(pt, isMine);
+      const hit = hitTest(pt, isMine, true);
       pushUndo();
       if (hit) { objects = objects.filter(o => o.id !== hit.id); renderBoard(); saveWorkspace(); broadcastBoard(); }
       else eraseHint(pt);
@@ -2105,7 +2336,7 @@
         const sel = objects.find(o => o.id === selectedId);
         if (sel && sel.type !== 'stroke') {
           const b = getBounds(sel);
-          if (Math.hypot(pt.x - (b.x + b.w + 4), pt.y - (b.y + b.h + 4)) < 14 / cam.z) {
+          if (Math.hypot(pt.x - (b.x + b.w + 4), pt.y - (b.y + b.h + 4)) < 18 / cam.z) {
             pushUndo(); pState = { mode: 'resize', obj: sel, sx: pt.x, sy: pt.y, ow: sel.w || b.w, oh: sel.h || b.h, ofs: sel.fontSize };
             capturePtr(e); return;
           }
@@ -2156,7 +2387,7 @@
       return;
     }
     if (pState.mode === 'pan') { cam.x = e.clientX - pState.sx; cam.y = e.clientY - pState.sy; applyCamera(); }
-    else if (pState.mode === 'erase') { const hit = hitTest(pt, isMine); if (hit) { objects = objects.filter(o => o.id !== hit.id); renderBoard(); } else eraseHint(pt); }
+    else if (pState.mode === 'erase') { const hit = hitTest(pt, isMine, true); if (hit) { objects = objects.filter(o => o.id !== hit.id); renderBoard(); } else eraseHint(pt); }
     else if (pState.mode === 'stroke' && !pState.snapped) {
       pState.obj.points.push(pt); pState.t = Date.now(); clearTimeout(pState.timer);
       if (roomChannel && Date.now() - lastLiveStrokeSend > 65) {
@@ -3289,6 +3520,73 @@
     if (next === undefined) next = dir > 0 ? col[0] : col[col.length - 1];
     switchQuestion(next);
   }
+  /* ==================== NUET BANK — questions added from photos (stored on this device) ==================== */
+  const NUET_SECTIONS = ['Math', 'Critical thinking', 'Problem solving'];
+  function nuetDb() { return new Promise((ok, no) => { const r = indexedDB.open('tiramisu_nuet', 1); r.onupgradeneeded = () => r.result.createObjectStore('q', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); }
+  async function nuetAll() { const db = await nuetDb(); return new Promise(ok => { const r = db.transaction('q').objectStore('q').getAll(); r.onsuccess = () => ok(r.result || []); r.onerror = () => ok([]); }); }
+  async function nuetPut(rec) { const db = await nuetDb(); return new Promise((ok, no) => { const t = db.transaction('q', 'readwrite'); t.objectStore('q').put(rec); t.oncomplete = () => ok(); t.onerror = () => no(t.error); }); }
+  async function nuetDel(id) { const db = await nuetDb(); return new Promise(ok => { const t = db.transaction('q', 'readwrite'); t.objectStore('q').delete(id); t.oncomplete = () => ok(); t.onerror = () => ok(); }); }
+  function nuetToQ(r) { return { id: r.id, topic: 'NUET · ' + r.section, difficulty: '', num: '#' + r.n, prompt: '', photo: true, diagramHtml: `<img class="nuet-photo" src="${r.img}" alt="NUET question ${r.n}">`, type: 'mcq', choices: { A: '', B: '', C: '', D: '', E: '' }, answer: r.answer || '', formulas: [] }; }
+  async function loadNuetQuestions() {
+    try { (await nuetAll()).sort((a, b) => a.n - b.n).forEach(r => { if (!QUESTIONS.some(q => q.id === r.id)) QUESTIONS.push(nuetToQ(r)); }); }
+    catch (e) { console.warn('NUET bank', e); }
+  }
+  async function photoToJpeg(file) { // shrink to a sane size so thousands of photos fit
+    const bmp = await createImageBitmap(file), k = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.82);
+  }
+  const nuetUI = { queue: [], i: 0, added: [] };
+  function nuetRender() {
+    const m = document.getElementById('nuetModal'), q = nuetUI.queue, cur = q[nuetUI.i];
+    m.querySelector('#nuetPick').style.display = cur ? 'none' : '';
+    m.querySelector('#nuetStep').style.display = cur ? '' : 'none';
+    m.querySelector('#nuetDelBtn').style.display = currentQ().photo ? '' : 'none';
+    if (cur) { m.querySelector('#nuetImg').src = cur.url; m.querySelector('#nuetCount').textContent = `Photo ${nuetUI.i + 1} of ${q.length} · which letter is correct?`; }
+  }
+  async function nuetAnswer(letter) {
+    const cur = nuetUI.queue[nuetUI.i]; if (!cur) return;
+    const all = await nuetAll(), n = all.reduce((m, r) => Math.max(m, r.n || 0), 0) + 1;
+    const rec = { id: 'nuet_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n, section: document.getElementById('nuetSection').value, answer: letter, img: await photoToJpeg(cur.file), added: Date.now() };
+    try { await nuetPut(rec); } catch (e) { toast('Could not save: storage is full'); return; }
+    QUESTIONS.push(nuetToQ(rec)); nuetUI.added.push(rec.id);
+    URL.revokeObjectURL(cur.url); nuetUI.i++;
+    if (nuetUI.i >= nuetUI.queue.length) nuetFinish(); else nuetRender();
+  }
+  function nuetFinish() {
+    const n = nuetUI.added.length, first = nuetUI.added[0];
+    nuetUI.queue = []; nuetUI.i = 0; nuetUI.added = [];
+    document.getElementById('nuetModal').classList.remove('show');
+    try { QUESTIONS.forEach(q => { if (!TOPICS.includes(q.topic)) TOPICS.push(q.topic); }); } catch (e) {}
+    initTopicDropdown(); renderQuestionBrowser();
+    if (n) { toast(`Added ${n} NUET question${n > 1 ? 's' : ''}`); const idx = QUESTIONS.findIndex(q => q.id === first); if (idx > -1) switchQuestion(idx); }
+  }
+  function nuetAddFiles(files) {
+    const imgs = [...files].filter(f => f.type.startsWith('image/'));
+    imgs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    imgs.forEach(f => nuetUI.queue.push({ file: f, url: URL.createObjectURL(f) }));
+    nuetRender();
+  }
+  document.getElementById('openNuetBtn').onclick = () => { document.getElementById('moreMenu').classList.remove('show'); document.getElementById('nuetModal').classList.add('show'); nuetRender(); };
+  document.getElementById('nuetClose').onclick = () => nuetFinish();
+  document.getElementById('nuetFiles').onchange = (e) => { nuetAddFiles(e.target.files); e.target.value = ''; };
+  document.querySelectorAll('#nuetModal [data-ans]').forEach(b => b.onclick = () => nuetAnswer(b.dataset.ans));
+  document.getElementById('nuetSkip').onclick = () => { const c = nuetUI.queue[nuetUI.i]; if (c) URL.revokeObjectURL(c.url); nuetUI.i++; if (nuetUI.i >= nuetUI.queue.length) nuetFinish(); else nuetRender(); };
+  document.getElementById('nuetDelBtn').onclick = async () => {
+    const q = currentQ(); if (!q.photo || !confirm('Delete this NUET question from this device? This cannot be undone.')) return;
+    await nuetDel(q.id); const idx = QUESTIONS.findIndex(x => x.id === q.id); if (idx > -1) QUESTIONS.splice(idx, 1);
+    document.getElementById('nuetModal').classList.remove('show'); initTopicDropdown(); renderQuestionBrowser(); switchQuestion(Math.max(0, idx - 1)); toast('Deleted');
+  };
+  document.addEventListener('paste', (e) => { const m = document.getElementById('nuetModal'); if (!m.classList.contains('show')) return; const fs = [...(e.clipboardData || {}).files || []]; if (fs.length) { e.preventDefault(); e.stopPropagation(); nuetAddFiles(fs); } }, true);
+  document.addEventListener('keydown', (e) => {
+    const m = document.getElementById('nuetModal'); if (!m.classList.contains('show') || !nuetUI.queue[nuetUI.i] || e.target.tagName === 'SELECT') return;
+    const map = { a: 'A', b: 'B', c: 'C', d: 'D', e: 'E', 1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'E' }, L = map[e.key.toLowerCase()];
+    if (L) { e.preventDefault(); e.stopPropagation(); nuetAnswer(L); } else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); document.getElementById('nuetSkip').click(); }
+  }, true);
+  const nm = document.getElementById('nuetModal');
+  nm.addEventListener('dragover', (e) => e.preventDefault());
+  nm.addEventListener('drop', (e) => { e.preventDefault(); nuetAddFiles(e.dataTransfer.files); });
+
   function initTopicDropdown() {
     const topics = ['ALL', ...new Set(QUESTIONS.map(q => q.topic))];
     const sel = document.getElementById('topicSelect');
@@ -3808,6 +4106,8 @@
     setPanHint();
     initTopicDropdown();
     resizeCanvas();
+    await loadNuetQuestions(); initTopicDropdown();
+    if (!window.supabase && window.__libsReady) await Promise.race([window.__libsReady, new Promise(r => setTimeout(r, 4000))]);
     await initSupabase(true);
     setTool(settings.defaultTool || 'pen');
     await switchQuestion(0);
@@ -4361,7 +4661,7 @@
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, L = 0;
     P.forEach((p, i) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
     const w = x1 - x0, h = y1 - y0, ext = Math.max(w, h);
-    if (ext < 14 / cam.z || L < 3.2 * ext) return null;
+    if (ext < 18 / cam.z || L < 3.2 * ext) return null;
     const ax = w >= h ? 'x' : 'y', span = ax === 'x' ? w : h, minLeg = span * 0.25;
     let flips = 0, dir = 0, legStart = P[0][ax];
     for (let i = 1; i < P.length; i++) {
