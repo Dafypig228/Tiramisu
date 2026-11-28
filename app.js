@@ -87,6 +87,7 @@
   }
   function saveSettings() {
     try { localStorage.setItem('sat_wb_settings_v1', JSON.stringify(settings)); } catch {}
+    if (typeof paintKeyHints === 'function') paintKeyHints();
     syncProfileToSupabase();
   }
 
@@ -255,7 +256,7 @@
     if (code === 'LOCAL') url.searchParams.delete('room');
     else url.searchParams.set('room', code);
     history.replaceState({}, '', url.pathname + url.search);
-    document.getElementById('roomBadgeText').textContent = code === 'LOCAL' ? 'Local' : code;
+    document.getElementById('roomBadgeText').textContent = code === 'LOCAL' ? 'Invite to room' : `Room ${code}`;
     renderSavedRooms();
   }
 
@@ -268,7 +269,7 @@
       wrap.style.cssText = 'display:inline-flex;align-items:center;gap:2px;';
       const btn = document.createElement('button');
       btn.className = 'chip-btn' + (code === activeRoom ? ' active' : '');
-      btn.textContent = code === 'LOCAL' ? 'Local Board' : code;
+      btn.textContent = code === 'LOCAL' ? 'Just me' : code;
       btn.onclick = () => swapRoom(code);
       wrap.appendChild(btn);
       if (code !== 'LOCAL') {
@@ -303,7 +304,8 @@
 
   function setRoomStatus(msg, bg = '#f8f9fa', color = '#111') {
     const el = document.getElementById('roomSyncStatus');
-    if (el) { el.textContent = msg; el.style.background = bg; el.style.color = color; }
+    const tone = { '#fef3c7': ['#FBE2D4', '#B23F1B'], '#dcfce7': ['#DCEFCB', '#2F6B1F'], '#fee2e2': ['#FADBD1', '#A3321A'] }[bg] || ['#FFF9F0', '#4A2E1E'];
+    if (el) { el.textContent = String(msg).replace(/^[\u{1F300}-\u{1FAFF}\u2600-\u27BF\u2B50\u23F3\uFE0F]+\s*/u, ''); el.style.background = tone[0]; el.style.color = tone[1]; }
   }
 
   function clearBoardMemory() {
@@ -377,12 +379,12 @@
     return {
       sender: peerId, questionId: currentQ().id, objects, diagramScale, tutorLocked,
       answer: answerState,
-      boardWidgets, desmosState: shareableDesmos(desmosCalc ? desmosCalc.getState() : savedDesmosState)
+      boardWidgets, desmosState: shareableDesmos(desmosCalc ? desmosCalc.getState() : savedDesmosState),
+      desmosLines: dSnapshot()
     };
   }
 
   /* ---- Desmos live sync ---- */
-  let lastDesmosJson = '';
   let desmosSendTimer = null;
 
   // Desmos state without the camera (pan/zoom) — each person keeps their own view.
@@ -402,63 +404,157 @@
     return JSON.stringify(x);
   }
 
-  // Put a remote Desmos state into the local calculator without echoing it back. Keeps the local viewport.
-  // Remote Desmos edits are merged line by line. A line is only replaced if I haven't changed it since we last agreed,
-  // and never while I'm typing in it — so two people can work in the same graph at once.
-  const desmosBase = new Map(); // id -> JSON of the last version both sides had
-  let desmosPending = null;     // { id, remote, localAtDefer }
+  // Remote Desmos edits are merged line by line.
+  // - Every line has a room-wide key: "<person>:<their Desmos id>". Desmos numbers new lines 1, 2, 3… on each screen,
+  //   so two people starting a new line at the same moment both get "6". With keys they stay two different lines;
+  //   each screen may store a line under its own Desmos id.
+  // - Every line carries a version (a Lamport clock + who wrote it). Only a NEWER version replaces a line, so an old
+  //   copy bouncing back can never delete or undo what someone just typed.
+  // - The line you're typing in is never touched; its update waits until you leave it.
+  // - Empty lines are Desmos's own (it adds/removes them by itself) and are never synced.
   const desmosList = (st) => (st && st.expressions && st.expressions.list) || [];
-  function rememberDesmosIds(st) { desmosList(st).forEach(e => desmosBase.set(e.id, canon(e))); }
-  let desmosPendingFull = null; // a whole-graph update that arrived while I was typing
+  const dBlank = (e) => !e || (e.type === 'expression' && !String(e.latex || '').trim());
+  const dLive = (st) => desmosList(st).filter(e => !dBlank(e));
+  const dJ = (e) => e ? canon({ ...e, id: undefined }) : null; // content, whatever id this screen gave it
+  let dClock = 0, dQid = null;
+  const dMeta = new Map();     // key -> { v, by, j, lid }  j = content both sides agree on (null = deleted), lid = my Desmos id
+  const dKeyOf = new Map();    // my Desmos id -> key
+  const dPending = new Map();  // key -> remote entry that arrived while I was typing in that line
+  const dNewer = (a, b) => !b || a.v > b.v || (a.v === b.v && String(a.by) > String(b.by));
+  function dEnsureQ() { const q = currentQ().id; if (dQid !== q) { dQid = q; dMeta.clear(); dKeyOf.clear(); dPending.clear(); } }
+  // a graph we got without versions (saved on this device, or the room's database copy): version 0, key = its id
+  function dSeed(state) {
+    dEnsureQ();
+    dLive(state).forEach(e => { if (!dKeyOf.has(e.id)) { const k = dMeta.has(e.id) ? 'seed:' + e.id : e.id; dKeyOf.set(e.id, k); dMeta.set(k, { v: 0, by: '', j: dJ(e), lid: e.id }); } });
+    if (!dMeta.has('__graph')) dMeta.set('__graph', { v: 0, by: '', j: canon(shareableDesmos(state).graph || {}) });
+  }
+  function rememberDesmosIds(st) { dSeed(st); }
+  // my edits since we last agreed, stamped with fresh versions
+  function dCollect() {
+    dEnsureQ();
+    const st = desmosCalc.getState(), list = dLive(st), out = [], seen = new Set();
+    list.forEach(e => {
+      let k = dKeyOf.get(e.id);
+      if (!k) { k = peerId + ':' + e.id; dKeyOf.set(e.id, k); }   // a line I just started
+      seen.add(k);
+      const m = dMeta.get(k), j = dJ(e);
+      if (!m || m.j !== j) { const v = ++dClock; dMeta.set(k, { v, by: peerId, j, lid: e.id }); out.push({ k, v, by: peerId, e }); }
+    });
+    dMeta.forEach((m, k) => {
+      if (k === '__graph' || seen.has(k) || m.j === null || dPending.has(k)) return;
+      const v = ++dClock; dMeta.set(k, { ...m, v, by: peerId, j: null }); out.push({ k, v, by: peerId, e: null });
+    });
+    const g = shareableDesmos(st).graph || {}, gj = canon(g), gm = dMeta.get('__graph');
+    if (!gm || gm.j !== gj) { const v = ++dClock; dMeta.set('__graph', { v, by: peerId, j: gj }); out.push({ k: '__graph', v, by: peerId, e: g }); }
+    return out;
+  }
+  // everything I know, for someone who just joined
+  function dSnapshot() {
+    if (!desmosCalc) return null;
+    dCollect();
+    const st = desmosCalc.getState(), byId = new Map(dLive(st).map(e => [e.id, e])), out = [];
+    dMeta.forEach((m, k) => out.push({ k, v: m.v, by: m.by, e: k === '__graph' ? (shareableDesmos(st).graph || {}) : (m.j === null ? null : byId.get(m.lid) || null) }));
+    return out;
+  }
+  function dWrite(r, lid, l) {
+    if (r.k === '__graph') {
+      const st = desmosCalc.getState(), vp = st.graph && st.graph.viewport;
+      const merged = { ...st, graph: { ...(r.e || {}) } }; if (vp) merged.graph.viewport = vp;
+      desmosCalc.setState(merged, { allowUndo: false });
+      dMeta.set('__graph', { v: r.v, by: r.by, j: canon(shareableDesmos(desmosCalc.getState()).graph || {}) });
+      return;
+    }
+    if (r.e === null) { if (l) desmosCalc.removeExpression({ id: lid }); dMeta.set(r.k, { v: r.v, by: r.by, j: null, lid }); return; }
+    const e = { ...r.e, id: lid };
+    if (e.type === 'expression' || e.type === 'table') {
+      if (l && l.type !== e.type) desmosCalc.removeExpression({ id: lid });
+      desmosCalc.setExpression(e);
+    } else { // folders, notes, images: the API can only place these through a whole-state update
+      const st = desmosCalc.getState(), list = desmosList(st).slice(), i = list.findIndex(x => x.id === lid);
+      if (i >= 0) list[i] = e; else list.push(e);
+      desmosCalc.setState({ ...st, expressions: { ...(st.expressions || {}), list } }, { allowUndo: false });
+    }
+    dKeyOf.set(lid, r.k);
+    // remember the line the way MY Desmos stores it, so its own formatting never counts as a new edit
+    const now = desmosList(desmosCalc.getState()).find(x => x.id === lid);
+    dMeta.set(r.k, { v: r.v, by: r.by, j: now ? dJ(now) : dJ(e), lid });
+  }
+  // which of my Desmos ids holds this key (or a free one for a line I don't have yet)
+  function dLidFor(k, r, usedIds) {
+    const m = dMeta.get(k); if (m && m.lid) return m.lid;
+    const want = r.e && r.e.id;
+    if (want && !usedIds.has(want) && !dKeyOf.has(want)) return want;
+    let id; do { id = 'r' + Math.random().toString(36).slice(2, 8); } while (usedIds.has(id) || dKeyOf.has(id));
+    return id;
+  }
+  // full = a whole-room snapshot (join / question switch): my never-edited lines that the room doesn't have go away
+  function dApply(entries, full = false) {
+    if (!desmosCalc || !Array.isArray(entries)) return;
+    dEnsureQ();
+    const all = desmosList(desmosCalc.getState()), used = new Set(all.map(e => e.id));
+    const byId = new Map(all.filter(e => !dBlank(e)).map(e => [e.id, e]));
+    const busy = desmosCalc.selectedExpressionId;
+    let graph = null;
+    entries.forEach(r0 => {
+      if (!r0 || !Number.isFinite(r0.v)) return;
+      const k = r0.k || r0.id; if (!k) return;
+      const r = { ...r0, k, e: k !== '__graph' && dBlank(r0.e) ? null : r0.e };
+      dClock = Math.max(dClock, r.v);
+      const m = dMeta.get(k);
+      if (!dNewer(r, m)) return;                                   // old news: an echo or a stale copy
+      if (k === '__graph') { graph = r; return; }
+      const lid = dLidFor(k, r, used); used.add(lid);
+      const l = byId.get(lid);
+      if (l && m && dJ(l) !== m.j && dJ(l) !== dJ(r.e)) return;   // I changed it and haven't sent it yet: mine goes out next
+      if (lid === busy) { dPending.set(k, r); return; }           // I'm typing in it right now
+      if (r.e === null && !l) { dMeta.set(k, { v: r.v, by: r.by, j: null, lid }); return; }
+      dWrite(r, lid, l);
+    });
+    if (graph) { if (busy) dPending.set('__graph', graph); else dWrite(graph); }
+    if (full) {
+      const keys = new Set(entries.map(r => r && (r.k || r.id)));
+      [...byId.values()].forEach(e => { const k = dKeyOf.get(e.id), m = k && dMeta.get(k); if (k && !keys.has(k) && m && m.v === 0 && m.j === dJ(e) && e.id !== busy) { desmosCalc.removeExpression({ id: e.id }); dMeta.delete(k); dKeyOf.delete(e.id); } });
+    }
+  }
+  // the whole-state entry point (room database copy, Desmos opening later): only fills an unversioned graph
   function applyDesmosState(state) {
     if (!desmosCalc || !state) return;
-    const cur = desmosCalc.getState();
-    state = shareableDesmos(state);
-    if (canon(shareableDesmos(cur)) === canon(state)) { rememberDesmosIds(state); lastDesmosJson = canon(state); return; }
-    const g1 = shareableDesmos(cur).graph, g2 = state.graph;
-    const remote = desmosList(state), local = desmosList(cur);
-    const simple = (l) => l.every(e => e.type === 'expression' || e.type === 'table');
-    if (canon(g1) !== canon(g2) || !simple(remote) || !simple(local)) {
-      // graph settings / folders / notes changed: take the whole state, keep my own pan & zoom.
-      // Not while I'm typing in a line though: that would throw my caret out. Do it when I leave the line.
-      if (desmosCalc.selectedExpressionId) { desmosPendingFull = state; return; }
-      desmosPendingFull = null;
-      const merged = { ...state, graph: { ...(state.graph || {}) } };
-      if (cur.graph && cur.graph.viewport) merged.graph.viewport = cur.graph.viewport; else delete merged.graph.viewport;
-      desmosCalc.setState(merged, { allowUndo: false });
-      desmosBase.clear(); rememberDesmosIds(state);
-    } else {
-      const busy = desmosCalc.selectedExpressionId;
-      const localById = new Map(local.map(e => [e.id, e]));
-      const remoteIds = new Set(remote.map(e => e.id));
-      const untouched = (e) => desmosBase.get(e.id) === canon(e); // not edited by me since we last agreed
-      const gone = local.filter(e => !remoteIds.has(e.id) && desmosBase.has(e.id) && untouched(e) && e.id !== busy).map(e => ({ id: e.id }));
-      if (gone.length) { desmosCalc.removeExpressions(gone); gone.forEach(e => desmosBase.delete(e.id)); }
-      remote.forEach(e => {
-        const j = canon(e), l = localById.get(e.id);
-        if (l && canon(l) === j) { desmosBase.set(e.id, j); return; }
-        if (l && !untouched(l)) return;      // I changed this line and haven't sent it yet: mine wins
-        if (e.id === busy) { desmosPending = { id: e.id, remote: e, localAtDefer: canon(l || null) }; return; }
-        if (l && l.type !== e.type) desmosCalc.removeExpression({ id: e.id });
-        desmosCalc.setExpression(e);
-        desmosBase.set(e.id, j);
-      });
-    }
-    // what the room has = the remote state; if I still have unsent lines, the next change check sends them
-    lastDesmosJson = canon(state);
+    dEnsureQ();
+    if ([...dMeta.values()].some(m => m.v > 0)) return; // live versions beat a saved copy
+    const merged = { ...shareableDesmos(state) }, vp = desmosCalc.getState().graph;
+    if (vp && vp.viewport) merged.graph = { ...merged.graph, viewport: vp.viewport };
+    if (canon(shareableDesmos(desmosCalc.getState())) !== canon(shareableDesmos(state))) desmosCalc.setState(merged, { allowUndo: false });
+    dMeta.clear(); dKeyOf.clear(); dSeed(desmosCalc.getState());
   }
-  // When you leave a line that changed remotely while you had it selected, take the remote version
-  // unless you edited it yourself in the meantime.
+  // When you leave a line that changed remotely while you were in it, take the remote version
+  // unless you edited it yourself in the meantime (then yours is sent and wins).
   function onDesmosSelectionChange() {
-    if (desmosPendingFull && desmosCalc && !desmosCalc.selectedExpressionId) { const s = desmosPendingFull; desmosPendingFull = null; applyDesmosState(s); }
-    const p = desmosPending;
-    if (!p || !desmosCalc || desmosCalc.selectedExpressionId === p.id) return;
-    desmosPending = null;
-    const l = desmosList(desmosCalc.getState()).find(e => e.id === p.id);
-    if (canon(l || null) === p.localAtDefer) {
-      desmosCalc.setExpression(p.remote);
-      desmosBase.set(p.id, canon(p.remote));
-    }
+    if (!desmosCalc || !dPending.size) return;
+    const busy = desmosCalc.selectedExpressionId;
+    const all = desmosList(desmosCalc.getState()), byId = new Map(all.filter(e => !dBlank(e)).map(e => [e.id, e])), used = new Set(all.map(e => e.id));
+    [...dPending.entries()].forEach(([k, r]) => {
+      const m = dMeta.get(k), lid = k === '__graph' ? null : dLidFor(k, r, used);
+      if ((lid && lid === busy) || (k === '__graph' && busy)) return;
+      dPending.delete(k);
+      if (!dNewer(r, m)) return;
+      const l = lid ? byId.get(lid) : null;
+      if (k !== '__graph' && l && m && dJ(l) !== m.j) return; // I edited it: mine goes out
+      dWrite(r, lid, l);
+    });
+  }
+  // keep the saved copy current while Desmos isn't open on my screen
+  function dMergeIntoSaved(entries) {
+    const st = savedDesmosState ? JSON.parse(JSON.stringify(savedDesmosState)) : { expressions: { list: [] }, graph: {} };
+    const list = desmosList(st);
+    entries.forEach(r => {
+      const k = r && (r.k || r.id); if (!k) return;
+      if (k === '__graph') { st.graph = { ...(r.e || {}), ...(st.graph && st.graph.viewport ? { viewport: st.graph.viewport } : {}) }; return; }
+      const id = (r.e && r.e.id) || String(k).split(':').pop();
+      const i = list.findIndex(x => x.id === id);
+      if (r.e === null || dBlank(r.e)) { if (i >= 0) list.splice(i, 1); } else if (i >= 0) list[i] = r.e; else list.push(r.e);
+    });
+    st.expressions = { ...(st.expressions || {}), list };
+    savedDesmosState = st;
   }
 
   // Called by Desmos on every local edit; debounced, then sent to the room.
@@ -469,22 +565,19 @@
       const st = desmosCalc.getState();
       savedDesmosState = st;
       saveWorkspace();
-      const shared = shareableDesmos(st);
-      const json = canon(shared);
-      if (json === lastDesmosJson) return; // only pan/zoom changed, or the change came from a remote setState
-      lastDesmosJson = json;
-      rememberDesmosIds(shared);
+      const lines = dCollect();
+      if (!lines.length) return; // only pan/zoom changed, or nothing new
       if (!roomCode || (tutorLocked && !isHost)) return;
-      if (roomChannel) roomChannel.send({ type: 'broadcast', event: 'desmos_state', payload: { sender: peerId, questionId: currentQ().id, state: shared } });
+      if (roomChannel) roomChannel.send({ type: 'broadcast', event: 'desmos_lines', payload: { sender: peerId, questionId: currentQ().id, lines } });
       if (sb) sb.from('rooms').update({ desmos_state: st, board_widgets: boardWidgets, updated_at: new Date().toISOString() })
         .eq('room_code', roomCode).then(({ error }) => { if (error) console.warn('Room DB update:', error.message); });
     }, 350);
   }
 
   // Replace on-board widgets with the room's version. A live Desmos is kept (only moved/updated) so it doesn't flicker.
-  function applyRemoteWidgets(widgets, desmosState) {
+  function applyRemoteWidgets(widgets, desmosState, desmosLines) {
     widgets = Array.isArray(widgets) ? widgets.map(w => ({ ...w })) : [];
-    if (desmosState !== undefined) savedDesmosState = desmosState || null; // undefined = leave Desmos alone
+    if (desmosState !== undefined && !(Array.isArray(desmosLines) && desmosCalc)) savedDesmosState = desmosState || null; // undefined = leave Desmos alone
     const remoteDesmos = widgets.find(w => w.kind === 'desmos');
     const desmosEl = document.getElementById('desmosBoardWidget');
     const keep = {};
@@ -504,7 +597,8 @@
         desmosEl.style.left = local.x + 'px'; desmosEl.style.top = local.y + 'px';
         desmosEl.style.width = local.w + 'px'; desmosEl.style.height = local.h + 'px';
         if (desmosCalc) desmosCalc.resize();
-        if (desmosState !== undefined) applyDesmosState(savedDesmosState);
+        if (Array.isArray(desmosLines) && desmosCalc) dApply(desmosLines, true);
+        else if (desmosState !== undefined) applyDesmosState(savedDesmosState);
       } else if (keep[wd.id]) {
         keep[wd.id]._sync(wd);
         boardWidgets[i] = keep[wd.id]._wd;
@@ -579,7 +673,7 @@
         const st = roomChannel.presenceState();
         const names = Object.values(st).flat().map(u => u.name || 'Friend');
         document.getElementById('roomPeersList').textContent = `Online (${names.length}): ${names.join(', ')}`;
-        document.getElementById('roomBadgeText').textContent = `${code} (${names.length})`;
+        document.getElementById('roomBadgeText').textContent = `Room ${code} · ${names.length}`;
         setRoomStatus(`🟢 Live in ${code} · ${names.length} online (${names.join(', ')})`, '#dcfce7', '#166534');
         onPresenceSync(st);
       })
@@ -645,7 +739,7 @@
         if (pState && pState.obj && pState.obj.id && !objects.some(o => o.id === pState.obj.id)) objects.push(pState.obj);
         diagramScale = payload.diagramScale || 1;
         tutorLocked = !!payload.tutorLocked;
-        if (Array.isArray(payload.boardWidgets)) applyRemoteWidgets(payload.boardWidgets, payload.desmosState);
+        if (Array.isArray(payload.boardWidgets)) applyRemoteWidgets(payload.boardWidgets, payload.desmosState, payload.desmosLines);
         if (payload.answer && payload.answer.qid === currentQ().id) { answerState = payload.answer; paintAnswer(); }
         snapshotSynced();
         document.getElementById('tutorLockToggle').checked = tutorLocked;
@@ -663,11 +757,10 @@
         if (payload.correct && payload.kind && sameQ) celebrate(payload.kind, payload.name, payload.streak);
         else toast(`${payload.name} answered ${payload.shown}${sameQ ? '' : ' (other question)'} — ${payload.correct ? 'correct ✓' : 'not yet'}`);
       })
-      .on('broadcast', { event: 'desmos_state' }, ({ payload }) => {
-        if (payload.sender === peerId) return;
-        if (payload.questionId !== currentQ().id) return;
-        savedDesmosState = payload.state || null;
-        applyDesmosState(savedDesmosState);
+      .on('broadcast', { event: 'desmos_lines' }, ({ payload }) => {
+        if (payload.sender === peerId || payload.questionId !== currentQ().id) return;
+        if (desmosCalc) { dApply(payload.lines); savedDesmosState = desmosCalc.getState(); }
+        else dMergeIntoSaved(payload.lines || []);
         saveWorkspace();
       })
       .on('broadcast', { event: 'cursor' }, ({ payload }) => {
@@ -708,11 +801,11 @@
     document.getElementById('cursorsLayer').innerHTML = '';
     document.getElementById('roomLiveControls').style.display = 'none';
     document.getElementById('leaveRoomBtn').style.display = 'none';
-    setRoomStatus('Local Board (offline)', '#f8f9fa', '#111');
+    setRoomStatus('Just you: this board is only on this device', '#f8f9fa', '#111');
     rememberRoom('LOCAL');
     if (reloadBoard) {
       await switchQuestion(currentIndex, false, true);
-      toast('Switched to Local Board');
+      toast('Back to your own board');
     }
   }
 
@@ -826,9 +919,11 @@
       choicesEl.querySelectorAll('.choice-letter-hit').forEach(btn => {
         btn.onclick = (e) => { e.stopPropagation(); setAnswer({ pick: btn.dataset.pick, result: null }); };
       });
+      const hint = document.getElementById('qHint'); if (hint) hint.textContent = 'Tap a letter to pick it. Writing over the options is fine.';
     } else {
       choicesEl.style.display = 'none';
       gridEl.style.display = 'flex';
+      const hint = document.getElementById('qHint'); if (hint) hint.textContent = 'Type the answer, then check. 3/4 and 0.75 both work.';
       document.getElementById('gridInField').value = '';
     }
 
@@ -854,7 +949,9 @@
 
   function updateStarUI() {
     const st = progress[currentQ().id] || {};
-    document.getElementById('starQuestionBtn').textContent = st.starred ? '★' : '☆';
+    const sb = document.getElementById('starQuestionBtn');
+    sb.classList.toggle('on', !!st.starred);
+    const lb = sb.querySelector('span'); if (lb) lb.textContent = st.starred ? 'Starred' : 'Star';
   }
   document.getElementById('starQuestionBtn').onclick = () => {
     const id = currentQ().id;
@@ -913,7 +1010,7 @@
       streak = 0;
       if (!missedThisVisit) st.wrongCount = (st.wrongCount || 0) + 1;
       st.wrong = true; missedThisVisit = true;
-      toast('Not yet — added to the Wrong list. Let\'s look at it together.');
+      toast('Not yet. Added to the Wrong list.');
     }
     if (kind) celebrate(kind, null, streak);
     progress[q.id] = st;
@@ -925,7 +1022,7 @@
   document.getElementById('checkStatusChip').onclick = () => {
     const q = currentQ();
     if (q.type === 'mcq') {
-      if (!picked) { toast('Tap letter A/B/C/D first'); return; }
+      if (!picked) { toast('Pick an answer first: tap its letter'); return; }
       const ok = picked === q.answer;
       setAnswer({ pick: picked, result: ok ? 'correct' : 'wrong' });
       recordAnswer(q, ok, picked);
@@ -1215,7 +1312,8 @@
     if (nextTool !== 'select') { clearSel(); renderBoard(); }
     updateTray();
   }
-  document.querySelectorAll('.toolbar-top .tbtn[data-tool]').forEach(b => { b.onclick = () => setTool(b.dataset.tool); });
+  document.querySelectorAll('.toolbar-top .tbtn[data-tool]').forEach(b => { b.onclick = () => { setTool(b.dataset.tool); maybeTip(b.dataset.tool); }; });
+  boardCanvas.addEventListener('pointerdown', () => { if (tipShown) setTimeout(hideTip, 1200); });
 
   function renderColorPalette() { renderColorPaletteNew(); }
   function renderColorPaletteOld() {
@@ -1824,43 +1922,136 @@
 
   /* ==================== SHORTCUT SHEET ==================== */
   function keyName(code) { return String(code || '').replace(/^Key/, '').replace(/^Digit/, ''); }
+  const SV = (d, w = 18) => `<svg aria-hidden="true" width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const GI = {
+    pen: '<path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M14 7l3.5 3.5"/>', marker: '<path d="M9.5 14.5L7 20h4.5l1.5-2.5"/><path d="M9 14l8-10 4 3.2-8 10z"/>',
+    eraser: '<path d="M4.5 15.5l9-9 6 6-6.5 6.5H8.5z"/><path d="M10 9.5l6 6M13 19h7"/>', select: '<path d="M5.5 12.5c-.6-4.6 3-8 7.3-8s7.2 3 7.2 6.6-3.4 6.4-7.4 6.4c-1.5 0-2.7-.3-3.6-.8"/><path d="M8.8 16.7l-2.3 3.3"/>',
+    hand: '<path d="M8 12V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6.5a1.5 1.5 0 013 0V15c0 3.5-2.6 6-6 6-2.6 0-4.3-1.3-5.4-3.4L4 14.6a1.5 1.5 0 012.6-1.5L8 15"/>',
+    text: '<path d="M5 6V4.5h14V6M12 4.5v15M9 19.5h6"/>', shapes: '<path d="M3.5 20h9l-4.5-8z"/><circle cx="16.5" cy="8" r="4"/>',
+    formulas: '<path d="M17 5H7l6 7-6 7h10"/>', desmos: '<path d="M4 4v16h16"/><path d="M7 15c2.5-7 5-7 7.5-2.5S18 14 20 7"/>', timer: '<circle cx="12" cy="13" r="7.5"/><path d="M12 9.5V13l2.5 1.5M9.5 3h5"/>',
+    star: '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/>', react: '<circle cx="12" cy="12" r="8.5"/><path d="M8.6 14.2c.9 1.3 2 1.9 3.4 1.9s2.5-.6 3.4-1.9M9 9.6v.6M15 9.6v.6"/>',
+    undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 010 11H11"/>', zen: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>',
+    move: '<path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/>', check: '<path d="M5 12.5l4.5 4.5L19 7"/>'
+  };
+  // tiny drawings of each pen gesture (also used by the tips)
+  const GESTURE_PIC = {
+    scribble: '<svg width="46" height="30" viewBox="0 0 46 30" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20c6-10 12-10 18-2s10 6 20-8" stroke="#2E6FB0" stroke-width="2" opacity=".3"/><path d="M7 25l5-18 5 18 5-18 5 18 5-18 5 18" stroke="#D93A3A" stroke-width="2"/></svg>',
+    snap: '<svg width="46" height="30" viewBox="0 0 46 30" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M8 25L21 5l14 20z" stroke="#2E6FB0" stroke-width="2"/><path d="M6 24c4-6 9-14 15-19 4 5 9 13 15 20-9 1-20 0-30-1z" stroke="#2E6FB0" stroke-width="1.2" opacity=".35" stroke-dasharray="2 2"/><circle cx="35" cy="25" r="3.5" fill="#D93A3A" stroke="none"/></svg>',
+    loop: '<svg width="46" height="30" viewBox="0 0 46 30" fill="none" stroke-linecap="round"><path d="M16 15c3-3 7 3 10 0s6 0 6 0" stroke="#2E6FB0" stroke-width="2"/><path d="M8 15c0-9 30-11 31 0s-30 9-31 0" stroke="#D93A3A" stroke-width="2"/></svg>',
+    cross: '<svg width="46" height="30" viewBox="0 0 46 30" fill="none" stroke-linecap="round"><rect x="7" y="9" width="32" height="12" rx="4" stroke="#B9A797" stroke-width="1.5"/><circle cx="13" cy="15" r="3" stroke="#B9A797" stroke-width="1.5"/><path d="M3 16h40" stroke="#D93A3A" stroke-width="2"/></svg>',
+    hold: '<svg width="46" height="30" viewBox="0 0 46 30" fill="none"><circle cx="23" cy="15" r="11" stroke="#D93A3A" stroke-width="2" stroke-dasharray="3 3"/><circle cx="23" cy="15" r="3" fill="#2E6FB0"/></svg>',
+    space: '<svg width="46" height="30" viewBox="0 0 46 30" fill="none" stroke-linecap="round"><rect x="5" y="9" width="36" height="12" rx="3" stroke="#2B1A12" stroke-width="1.5"/><path d="M17 15h12" stroke="#2B1A12" stroke-width="1.5"/></svg>'
+  };
+  let keysHelpHeldAt = 0;
+  function keysHelpDown() {
+    const el = document.getElementById('keysHelp');
+    if (el.classList.contains('show')) { el.classList.remove('show'); keysHelpHeldAt = 0; return; }
+    openKeysHelp(); keysHelpHeldAt = Date.now();
+  }
+  function keysHelpUp() {
+    // held for a while = a peek: let go to close. A quick tap keeps it open.
+    if (keysHelpHeldAt && Date.now() - keysHelpHeldAt > 400) document.getElementById('keysHelp').classList.remove('show');
+    keysHelpHeldAt = 0;
+  }
   function openKeysHelp() {
     const kb = settings.keybinds;
-    const rows = [
-      ['Pen', kb.pen], ['Highlighter', kb.highlighter], ['Eraser', kb.eraser], ['Text', kb.text], ['Laser', kb.laser],
-      ['Select / lasso', kb.select], ['Cursor (use Desmos etc.)', kb.cursor], ['Formulas', kb.formulas], ['Desmos', kb.desmos], ['Zen mode', kb.zen], ['Reactions (then 1–8 for the quick row)', kb.react], ['Timer', kb.timer]
-    ].map(([n, k]) => `<tr><td>${n}</td><td><kbd>${keyName(k)}</kbd></td></tr>`).join('');
+    const K = (code) => `<kbd>${keyName(code)}</kbd>`;
+    const li = (ic, name, desc, key) => `<div class="kh-li"><span class="pg">${ic}</span><span><b>${name}</b>${desc ? `<em>${desc}</em>` : ''}</span>${key || '<span></span>'}</div>`;
+    const gl = (pic, name, desc, off) => `<div class="kh-li g"><span class="pg">${pic}</span><span><b>${name}${off ? ' <span class="off">· off in Settings</span>' : ''}</b><em>${desc}</em></span></div>`;
+    const panWith = settings.panButton === 1 ? 'middle-drag' : 'right-drag';
     document.getElementById('keysHelpBody').innerHTML = `
-      <div class="kh-col"><h4>Tools</h4><table>${rows}</table></div>
-      <div class="kh-col"><h4>Board</h4><table>
-        <tr><td>Undo / redo (only your own changes)</td><td><kbd>Ctrl Z</kbd> <kbd>Ctrl Y</kbd></td></tr>
-        <tr><td>Move the board</td><td>hold <kbd>Space</kbd> + drag</td></tr>
-        <tr><td>Zoom</td><td><kbd>Ctrl +</kbd> <kbd>Ctrl −</kbd> <kbd>Ctrl 0</kbd></td></tr>
-        <tr><td>Lasso: Select tool, drag around things</td><td><kbd>${keyName(kb.select)}</kbd></td></tr>
-        <tr><td>Select everything</td><td><kbd>Ctrl A</kbd></td></tr>
-        <tr><td>Copy / paste / duplicate</td><td><kbd>Ctrl C</kbd> <kbd>Ctrl V</kbd> <kbd>Ctrl D</kbd></td></tr>
-        <tr><td>Delete selection</td><td><kbd>Del</kbd></td></tr>
-        <tr><td>Close a window / finish text</td><td><kbd>Esc</kbd></td></tr>
-        <tr><td>This sheet</td><td><kbd>?</kbd></td></tr>
-      </table>
-      <h4>Math in text</h4><table>
-        <tr><td><code>x^2</code> <code>x_1</code></td><td>power, index</td></tr>
-        <tr><td><code>sqrt(3)</code> <code>sqrt x</code></td><td>root</td></tr>
-        <tr><td><code>3/4</code> <code>(x+1)/(x-2)</code></td><td>fraction</td></tr>
-        <tr><td><code>pi theta deg</code></td><td>π θ °</td></tr>
-        <tr><td><code>&lt;= &gt;= != +- *</code></td><td>≤ ≥ ≠ ± ·</td></tr>
-        <tr><td><code>17*23=</code> then Enter</td><td>answer appears after =</td></tr>
-      </table></div>
-      <div class="kh-col"><h4>iPad / phone</h4><table>
-        <tr><td>Apple Pencil</td><td>draws</td></tr>
-        <tr><td>One finger (after Pencil is used)</td><td>moves the board</td></tr>
-        <tr><td>Two fingers</td><td>move + zoom</td></tr>
-        <tr><td>Press and hold</td><td>react / "I'm lost here"</td></tr>
-        <tr><td>Selection buttons</td><td>duplicate, copy, delete</td></tr>
-      </table></div>`;
+      <div><h4>Tools</h4>
+        ${li(SV(GI.pen), 'Pen', 'Write and draw', K(kb.pen))}
+        ${li(SV(GI.marker), 'Marker', 'Highlight the question or your working', K(kb.highlighter))}
+        ${li(SV(GI.eraser), 'Eraser', 'Only erases your own ink', K(kb.eraser))}
+        ${li(SV(GI.select), 'Select', 'Loop around ink to move, copy or delete it', K(kb.select))}
+        ${li(SV(GI.hand), 'Hand', 'Move the board, use Desmos and windows', K(kb.cursor))}
+        ${li(SV(GI.text), 'Text', 'Type math: x^2, sqrt(3), 3/4, pi', K(kb.text))}
+        ${li(SV(GI.shapes), 'Shapes', 'Lines, circles, triangles, a coordinate grid', '')}
+        ${li('<svg width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="#D93A3A"/></svg>', 'Laser', 'Point for everyone; it fades', K(kb.laser))}
+      </div>
+      <div><h4>Gestures with the pen</h4>
+        ${gl(GESTURE_PIC.scribble, 'Scribble to erase', 'Scratch back and forth over your ink. No need to switch to the eraser.', settings.scribbleErase === false)}
+        ${gl(GESTURE_PIC.snap, 'Hold still to snap', 'Draw a rough line, circle or triangle and keep the pen still at the end: it turns clean.', false)}
+        ${gl(GESTURE_PIC.hold, 'Press and hold to react', 'Hold the pen still on empty board: reactions and "I’m lost here" open for the room.', settings.holdReact === false)}
+        ${gl(GESTURE_PIC.space, 'Space + drag moves the board', `Or ${panWith}. Ctrl + scroll or pinch zooms.`, false)}
+        ${gl(GESTURE_PIC.loop, 'Write over anything', 'Ink on the question and options is yours. Only letters and buttons are clickable.', false)}
+        <div class="kh-math"><span>Math in text:</span><span><code>x^2</code> power</span><span><code>sqrt(3)</code> root</span><span><code>3/4</code> fraction</span><span><code>pi theta deg</code> π θ °</span><span><code>17*23=</code> Enter → answer</span></div>
+      </div>
+      <div><h4>Everywhere</h4>
+        ${li(SV(GI.check), 'Check answer', 'After you tap a letter', '<kbd>Enter</kbd>')}
+        ${li(SV(GI.formulas), 'Formulas', 'Cards for this question', K(kb.formulas))}
+        ${li(SV(GI.desmos), 'Desmos', 'Graphing calculator', K(kb.desmos))}
+        ${li(SV(GI.timer), 'Timer', '', K(kb.timer))}
+        ${li(SV(GI.react), 'React', 'Then 1–9 for your first nine', K(kb.react))}
+        ${li(SV(GI.zen), 'Zen mode', 'Hide everything but the board', K(kb.zen))}
+        ${li(SV(GI.undo), 'Undo / redo', 'Only your own changes', '<span><kbd>Ctrl Z</kbd> <kbd>Ctrl Y</kbd></span>')}
+        ${li(SV(GI.move), 'Copy, paste, delete', 'With ink selected', '<span><kbd>Ctrl C</kbd> <kbd>Ctrl V</kbd> <kbd>Del</kbd></span>')}
+      </div>`;
+    document.getElementById('keysHelpSub').innerHTML = 'Everything Tiramisu can do, on one sheet. Hold <kbd>?</kbd> to peek, let go to close.';
+    document.getElementById('keysHelpFoot').innerHTML = `<span>Menu has the rest: replay, save as picture, background, board files, settings.</span><span>Keys can be changed in Settings → Shortcuts.</span>`;
     document.getElementById('keysHelp').classList.add('show');
   }
-  document.getElementById('keysHelpBtn').onclick = openKeysHelp;
+  // key letters printed on the buttons, always from the current settings
+  function paintKeyHints() {
+    const kb = settings.keybinds;
+    document.querySelectorAll('.kc[data-kb]').forEach(el => { const c = kb[el.dataset.kb]; el.textContent = c ? keyName(c) : ''; });
+  }
+
+  /* ==================== FIRST-USE TIPS ==================== */
+  // A rule-box tip with a tiny moving demo, shown the first two times a tool is picked, then never again.
+  const TIPS = {
+    pen: [
+      { id: 'scribble', when: () => settings.scribbleErase !== false, title: 'Scribble to erase', text: 'Scratch back and forth over your ink. It fades as you go, so you can stop.',
+        demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="d-fade" d="M8 30c8-14 16-14 24-4s14 8 24-10" stroke="#2E6FB0" stroke-width="2.4"/><path class="d-draw" style="--len:150" d="M12 38l6-26 6 26 6-26 6 26 6-26 6 26" stroke="#D93A3A" stroke-width="2.2"/></svg>' },
+      { id: 'snap', title: 'Hold still to snap', text: 'Draw a rough triangle, line or circle and keep the pen still at the end. It turns clean.',
+        demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="d-rough" d="M12 38c5-9 11-20 19-29 5 8 12 18 21 29-13 2-27 1-40 0z" stroke="#2E6FB0" stroke-width="2.2"/><path class="d-clean" d="M12 38L31 9l21 29z" stroke="#2E6FB0" stroke-width="2.2"/><circle class="d-hold" cx="52" cy="38" r="5" stroke="#D93A3A" stroke-width="2"/></svg>' }
+    ],
+    select: [{ id: 'select', title: 'Loop to select', text: 'Draw a loop around ink. Then drag it, or use Duplicate, Copy, Delete.',
+      demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round"><path d="M22 24c4-4 8 4 12 0s8 0 8 0" stroke="#2E6FB0" stroke-width="2.4"/><path class="d-draw" style="--len:140" d="M12 24c0-13 40-15 41 0s-40 13-41 0" stroke="#D93A3A" stroke-width="2" stroke-dasharray="4 3"/></svg>' }],
+    cursor: [{ id: 'hand', title: 'Move the board', text: 'Drag to move. Faster: hold Space and drag with any tool.',
+      demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none"><g class="d-pan"><path d="M0 12h90M0 24h90M0 36h90M12 0v70M24 0v70M36 0v70M48 0v70M60 0v70M72 0v70" stroke="#E2D3BF" stroke-width="1"/><path d="M30 30c4-8 10-8 14 0" stroke="#2E6FB0" stroke-width="2.4" stroke-linecap="round"/></g></svg>' }],
+    eraser: [{ id: 'eraser', title: 'Your ink only', text: 'The eraser never touches other people’s ink. Faster: scribble over ink with the pen.',
+      demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round"><path class="d-fade" d="M8 18c10-6 18 6 28 0" stroke="#2E6FB0" stroke-width="2.4"/><path d="M28 34c10-6 18 6 28 0" stroke="#D93A3A" stroke-width="2.4"/></svg>' }],
+    text: [{ id: 'text', title: 'Type math', text: 'x^2 → x², sqrt(3) → √3, 3/4 → a fraction. 17*23= then Enter writes the answer.',
+      demo: '<svg width="64" height="48" viewBox="0 0 64 48"><text class="d-type" x="10" y="31" font-family="Fredoka" font-size="15" font-weight="600" fill="#2B1A12">x^2+1</text><text class="d-typed" x="12" y="31" font-family="Fredoka" font-size="17" font-weight="600" fill="#2B1A12">x²+1</text></svg>' }],
+    laser: [{ id: 'laser', title: 'Point, don’t draw', text: 'Everyone in the room sees the laser. It fades by itself, nothing to erase.',
+      demo: '<svg width="64" height="48" viewBox="0 0 64 48"><g class="d-dot"><circle cx="32" cy="24" r="9" fill="#D93A3A" opacity=".18"/><circle cx="32" cy="24" r="4.5" fill="#D93A3A"/></g></svg>' }],
+    highlighter: [{ id: 'marker', title: 'Mark what matters', text: 'Highlight numbers in the question or a step in your working. Erase it like ink.',
+      demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round"><path class="d-draw" style="--len:50" d="M8 26h46" stroke="#FFD34D" stroke-width="10" opacity=".7"/><text x="9" y="30" font-family="Fredoka" font-size="12" font-weight="500" fill="#2B1A12">x = 565π/6</text></svg>' }]
+  };
+  const TIP_KEY = 'tiramisu_tips_v1';
+  let tipSeen = {}; try { tipSeen = JSON.parse(localStorage.getItem(TIP_KEY) || '{}'); } catch {}
+  let tipTimer = null, tipShown = null;
+  const saveTips = () => { try { localStorage.setItem(TIP_KEY, JSON.stringify(tipSeen)); } catch {} };
+  function hideTip() { const b = document.getElementById('tipBox'); if (b) b.classList.remove('show'); tipShown = null; clearTimeout(tipTimer); }
+  function maybeTip(t) {
+    hideTip();
+    if (typeof isPhone === 'function' && isPhone()) return;
+    if (document.body.classList.contains('zen-active')) return;
+    const list = (TIPS[t] || []).filter(x => (!x.when || x.when()) && (tipSeen[x.id] || 0) < 2);
+    if (!list.length) return;
+    const tip = list[0];
+    const anchor = document.querySelector(`#mainToolbar [data-tool="${t}"]`);
+    if (!anchor) return;
+    tipSeen[tip.id] = (tipSeen[tip.id] || 0) + 1; saveTips();
+    const box = document.getElementById('tipBox');
+    document.getElementById('tipDemo').innerHTML = tip.demo;
+    document.getElementById('tipTitle').textContent = tip.title;
+    document.getElementById('tipText').textContent = tip.text;
+    const left = TIPS[t].filter(x => (!x.when || x.when()) && (tipSeen[x.id] || 0) < 2).length;
+    document.getElementById('tipCount').textContent = tipSeen[tip.id] >= 2 ? 'Last time you’ll see this' : 'Shows once more, then never';
+    document.getElementById('tipOk').onclick = () => { tipSeen[tip.id] = 2; saveTips(); hideTip(); };
+    const r = anchor.getBoundingClientRect(), w = 320;
+    const x = Math.max(12, Math.min(window.innerWidth - w - 12, r.left + r.width / 2 - 44));
+    const tray = document.getElementById('inkStyleBar'); const topY = (tray && tray.classList.contains('show')) ? Math.min(r.top, tray.getBoundingClientRect().top) : r.top;
+    box.style.left = x + 'px'; box.style.top = 'auto'; box.style.bottom = (window.innerHeight - topY + 14) + 'px';
+    box.style.setProperty('--tail', Math.max(16, Math.min(w - 30, r.left + r.width / 2 - x - 7)) + 'px');
+    requestAnimationFrame(() => box.classList.add('show'));
+    tipShown = tip.id;
+    tipTimer = setTimeout(hideTip, 9000);
+  }
+  document.getElementById('keysHelpBtn').onclick = () => { const el = document.getElementById('keysHelp'); if (el.classList.contains('show')) el.classList.remove('show'); else openKeysHelp(); };
   document.getElementById('keysHelpClose').onclick = () => document.getElementById('keysHelp').classList.remove('show');
   document.getElementById('keysHelp').addEventListener('pointerdown', (e) => { if (e.target.id === 'keysHelp') e.currentTarget.classList.remove('show'); });
 
@@ -2746,7 +2937,7 @@
     let drag = null;
     head.addEventListener('pointerdown', (e) => {
       if (e.button === Number(settings.panButton) || e.target.tagName === 'BUTTON') return;
-      e.stopPropagation(); drag = { mode: 'move', sx: e.clientX, sy: e.clientY, ox: wd.x, oy: wd.y }; head.setPointerCapture(e.pointerId);
+      e.stopPropagation(); drag = { mode: 'move', sx: e.clientX, sy: e.clientY, ox: wd.x, oy: wd.y }; head.setPointerCapture(e.pointerId); el.classList.add('lifted');
     });
     res.addEventListener('pointerdown', (e) => {
       if (e.button === Number(settings.panButton)) return;
@@ -2758,7 +2949,7 @@
       if (drag.mode === 'move') { wd.x = drag.ox + dx; wd.y = drag.oy + dy; el.style.left = wd.x + 'px'; el.style.top = wd.y + 'px'; }
       else { wd.w = Math.max(220, drag.ow + dx); wd.h = Math.max(110, drag.oh + dy); el.style.width = wd.w + 'px'; el.style.height = wd.h + 'px'; if (onResize) onResize(); }
     };
-    const onUp = () => { if (drag) { drag = null; saveWorkspace(); broadcastBoard(); } };
+    const onUp = () => { el.classList.remove('lifted'); if (drag) { drag = null; saveWorkspace(); broadcastBoard(); } };
     [head, res].forEach(h => { h.addEventListener('pointermove', onMove); h.addEventListener('pointerup', onUp); h.addEventListener('pointercancel', onUp); });
   }
 
@@ -3014,8 +3205,9 @@
             projectorMode: zenOn && settings.zenProj
           });
           if (savedDesmosState) desmosCalc.setState(savedDesmosState, { allowUndo: false });
-          lastDesmosJson = canon(shareableDesmos(desmosCalc.getState()));
           rememberDesmosIds(desmosCalc.getState());
+          // tell the room what this Desmos starts with (old versions never win over the room's newer ones)
+          if (roomChannel && roomCode) { const lines = dSnapshot(); if (lines && lines.length) roomChannel.send({ type: 'broadcast', event: 'desmos_lines', payload: { sender: peerId, questionId: currentQ().id, lines } }); }
           desmosCalc.observeEvent('change', onLocalDesmosChange);
           try { desmosCalc.observe('selectedExpressionId', onDesmosSelectionChange); } catch {}
           w.addEventListener('keydown', (ev) => {
@@ -3086,7 +3278,7 @@
   function updateNavText() {
     const col = collectionIdx();
     const pos = col.indexOf(currentIndex);
-    document.getElementById('qNavText').textContent = `${pos === -1 ? '–' : pos + 1} / ${col.length}`;
+    document.getElementById('qNavText').textContent = pos === -1 ? `Not in this list · ${col.length} questions` : `Question ${pos + 1} of ${col.length}`;
     if (document.getElementById('qPickerBackdrop').classList.contains('show')) renderPicker();
   }
   function stepCollection(dir) {
@@ -3540,12 +3732,14 @@
       return;
     }
     if (e.key === 'Escape' && activeWin) { setActiveWin(null); return; }
-    const ae = document.activeElement;
+    let ae = document.activeElement;
+    // focus left inside a dialog that's now closed shouldn't block shortcuts
+    if (ae && ae.closest && ae.closest('.modal-backdrop') && !ae.closest('.modal-backdrop.show')) { ae.blur(); ae = document.body; }
     if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable ||
         (ae.closest && ae.closest('.board-widget, .dcg-container, .side-drawer, .modal')))) return; // typing in Desmos etc.
 
     if (picker.classList.contains('show')) {
-      const d = /^Digit([1-8])$/.exec(e.code) || /^Numpad([1-8])$/.exec(e.code);
+      const d = /^Digit([1-9])$/.exec(e.code) || /^Numpad([1-9])$/.exec(e.code);
       if (d) { e.preventDefault(); const r = settings.quick[Number(d[1]) - 1]; if (r && pickerAt) sendReaction(pickerAt, r); closePicker(); return; }
       if (e.code === 'Escape' || e.code === settings.keybinds.react) { e.preventDefault(); closePicker(); return; }
     }
@@ -3559,18 +3753,14 @@
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyA') { e.preventDefault(); setTool('select'); clearSel(); multiSel = objects.filter(o => o.type !== 'pin').map(o => o.id); renderBoard(); return; }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD') { e.preventDefault(); duplicateSel(); return; }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyC' && !e.shiftKey) { if (selObjs().length && !(window.getSelection && String(window.getSelection()))) copySel(); return; }
-    if (e.key === '?') { e.preventDefault(); openKeysHelp(); return; }
+    if (e.key === '?' || (e.code === 'Slash' && e.shiftKey)) { e.preventDefault(); if (!e.repeat) keysHelpDown(); return; }
+    if (e.code === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !(ae && ae.tagName === 'BUTTON')) { e.preventDefault(); document.getElementById('checkStatusChip').click(); return; }
     if (e.key === 'Escape' && document.getElementById('keysHelp').classList.contains('show')) { document.getElementById('keysHelp').classList.remove('show'); return; }
     if (e.key === 'Escape' && (selectedId || multiSel.length)) { clearSel(); renderBoard(); return; }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) {
       const kb = settings.keybinds;
-      if (e.code === kb.cursor) setTool('cursor');
-      else if (e.code === kb.select) setTool('select');
-      else if (e.code === kb.pen) setTool('pen');
-      else if (e.code === kb.highlighter) setTool('highlighter');
-      else if (e.code === kb.laser) setTool('laser');
-      else if (e.code === kb.eraser) setTool('eraser');
-      else if (e.code === kb.text) setTool('text');
+      const keyTool = { [kb.cursor]: 'cursor', [kb.select]: 'select', [kb.pen]: 'pen', [kb.highlighter]: 'highlighter', [kb.laser]: 'laser', [kb.eraser]: 'eraser', [kb.text]: 'text' }[e.code];
+      if (keyTool) { if (keyTool !== tool) { setTool(keyTool); maybeTip(keyTool); } }
       else if (e.code === kb.zen) toggleZen();
       else if (e.code === kb.formulas) openDrawerTab('formulas');
       else if (e.code === kb.desmos) document.getElementById('tabDesmosBtn').click();
@@ -3578,10 +3768,11 @@
       else if (e.code === kb.timer) document.getElementById('timerBtn').click();
     }
   });
-  window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spaceHeld = false; setTool(tool, shapeType); } });
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spaceHeld = false; setTool(tool, shapeType); } if (e.key === '?' || e.code === 'Slash') keysHelpUp(); });
 
   /* ==================== BOOT ==================== */
   window.addEventListener('DOMContentLoaded', async () => {
+    paintKeyHints();
     const params = new URLSearchParams(location.search);
     const cfgParam = params.get('cfg');
     if (cfgParam) {
@@ -4050,14 +4241,34 @@
   }
   const EMOJI_BANK = '🤯 🔥 👏 😂 🤔 😭 💀 ❤️ 👍 👎 🙌 💯 ✅ ❌ ⭐ 🎉 😮 😅 🥲 😎 🤓 🧐 😴 🙃 😬 🤝 👀 💡 ⚡ 🚀 🧠 📐 📏 ✏️ 🍰 ☕ 🐢 🐇 🎯 🏆 🫠 🥳 😤 😳 🤡 👻 🙏 💪 ✨ 🌀 ➕ ➖ ✖️ ➗ ❓ ❗ 💤 🔁 ⏰ 🫡'.split(' ');
   let quickSlot = 0;
-  function renderQuickEditor() {
-    $('setQuickMount').innerHTML = settings.quick.map((e, i) => `<button class="qslot ${i === quickSlot ? 'on' : ''}" data-i="${i}">${e}</button>`).join('');
-    $('setQuickMount').querySelectorAll('.qslot').forEach(b => b.onclick = () => { quickSlot = Number(b.dataset.i); renderQuickEditor(); });
-    $('setEmojiGrid').innerHTML = EMOJI_BANK.map(e => `<button data-e="${e}">${e}</button>`).join('');
-    $('setEmojiGrid').querySelectorAll('button').forEach(b => b.onclick = () => {
-      settings.quick[quickSlot] = b.dataset.e; quickSlot = (quickSlot + 1) % settings.quick.length; saveSettings(); renderQuickEditor(); renderPickerQuick();
-    });
+  // Your reactions: up to QUICK_MAX. Tap a slot to replace it, or the + slot to add; then tap an emoji (or type any emoji).
+  const QUICK_MAX = 40;
+  function putQuick(emoji) {
+    if (!emoji) return;
+    if (quickSlot >= settings.quick.length) { if (settings.quick.length >= QUICK_MAX) { toast(`Up to ${QUICK_MAX} reactions`); return; } settings.quick.push(emoji); quickSlot = settings.quick.length; }
+    else { settings.quick[quickSlot] = emoji; quickSlot = settings.quick.length; } // after replacing, the next tap adds a new one
+    saveSettings(); renderQuickEditor(); renderPickerQuick();
   }
+  function renderQuickEditor() {
+    if (quickSlot > settings.quick.length) quickSlot = settings.quick.length;
+    const m = $('setQuickMount');
+    m.innerHTML = settings.quick.map((e, i) => `<button class="qslot ${i === quickSlot ? 'on' : ''}" data-i="${i}" title="Tap, then pick an emoji to replace it">${e}${i === quickSlot && settings.quick.length > 1 ? '<span class="x" data-del="' + i + '">✕</span>' : ''}</button>`).join('')
+      + (settings.quick.length < QUICK_MAX ? `<button class="qslot add ${quickSlot >= settings.quick.length ? 'on' : ''}" data-i="${settings.quick.length}" title="Add a reaction">+</button>` : '');
+    m.querySelectorAll('.qslot').forEach(b => b.onclick = (ev) => {
+      const del = ev.target.closest('[data-del]');
+      if (del) { settings.quick.splice(Number(del.dataset.del), 1); quickSlot = settings.quick.length; saveSettings(); renderQuickEditor(); renderPickerQuick(); return; }
+      quickSlot = Number(b.dataset.i); renderQuickEditor();
+    });
+    $('setQuickCount').textContent = `${settings.quick.length} / ${QUICK_MAX}`;
+    $('setEmojiGrid').innerHTML = EMOJI_BANK.map(e => `<button data-e="${e}">${e}</button>`).join('');
+    $('setEmojiGrid').querySelectorAll('button').forEach(b => b.onclick = () => putQuick(b.dataset.e));
+  }
+  $('setEmojiAny').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    const v = e.target.value.trim(); if (!v) return;
+    const first = (window.Intl && Intl.Segmenter) ? [...new Intl.Segmenter().segment(v)][0].segment : [...v][0];
+    putQuick(first); e.target.value = '';
+  });
   function renderPickerQuick() {
     const pk = $('reactPicker');
     pk.querySelectorAll('button[data-r]').forEach(b => b.remove());
@@ -4125,7 +4336,7 @@
   // ---- Cursor styles: everyone sees yours. The tip is always at the top-left (2,2), so pointing stays exact. ----
   const CURSOR_STYLES = [['arrow', 'Arrow'], ['plane', 'Paper plane'], ['pencil', 'Pencil'], ['spoon', 'Spoon'], ['cake', 'Tiramisu']];
   function cursorSvg(style, c, size = 24) {
-    const K = '#2A1D16', S = `stroke="${K}" stroke-width="2" stroke-linejoin="round"`;
+    const K = '#4A2E1E', S = `stroke="${K}" stroke-width="2" stroke-linejoin="round"`;
     let body;
     if (style === 'plane') body = `<path d="M2 2L22 9.5 13 12.5 9.5 22z" fill="${c}" ${S}/><path d="M2 2L13 12.5" fill="none" stroke="${K}" stroke-width="1.6" stroke-linecap="round"/>`;
     else if (style === 'pencil') body = `<path d="M10 4.8L21.6 16.4 16.4 21.6 4.8 10z" fill="${c}" ${S}/><path d="M21.6 16.4l1.4 1.4a1.6 1.6 0 010 2.3l-2.9 2.9a1.6 1.6 0 01-2.3 0L16.4 21.6z" fill="#F4A6B7" ${S}/><path d="M2 2L10 4.8 4.8 10z" fill="#F5D9B0" ${S}/><path d="M2 2l3.1 1.1L3.1 5.1z" fill="${K}"/>`;
@@ -4188,7 +4399,7 @@
   window.__tiramisu = { people, timer: () => timer, following: () => following, followers, cid: () => clientId, objects: () => objects, peers: () => peers, shakeUntil: () => shakeUntil };
 
   /* ==================== TELEGRAM STICKERS (via Supabase function tg-stickers) ==================== */
-  const STK_MAX = 24;
+  const STK_MAX = 60;
   function stickerFn() {
     const u = (settings.sbUrl || (window.APP_CONFIG && window.APP_CONFIG.SUPABASE_URL) || '').trim().replace(/\/+$/, '');
     return u ? u + '/functions/v1/tg-stickers' : '';
