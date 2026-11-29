@@ -117,11 +117,7 @@
     localStorage.setItem('sat_wb_cid', id);
     return id;
   })();
-  const peerId = sessionStorage.getItem('sat_wb_peer_id') || (() => {
-    const id = 'p_' + Math.random().toString(36).slice(2, 10);
-    sessionStorage.setItem('sat_wb_peer_id', id);
-    return id;
-  })();
+  const peerId = 'p_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
 
   /* ==================== INDEXEDDB ==================== */
   let dbP = null;
@@ -219,6 +215,7 @@
     }
     try {
       sb = window.supabase.createClient(url, key);
+      const oldCid = clientId;
       const { data: sess } = await sb.auth.getSession();
       if (sess && sess.session && sess.session.user) {
         clientId = sess.session.user.id;
@@ -231,6 +228,11 @@
           if (!silent) toast('Supabase: anonymous sign-in is off');
           return true;
         }
+      }
+      if (clientId !== oldCid) {
+        localStorage.setItem('sat_wb_cid', clientId);
+        delete people[oldCid];
+        delete peers[oldCid];
       }
       document.getElementById('sbStatusText').textContent = 'Connected (Auto-Login Ready)';
       if (!silent) toast('Supabase connected');
@@ -771,17 +773,19 @@
         saveWorkspace();
       })
       .on('broadcast', { event: 'cursor' }, ({ payload }) => {
-        if (payload.sender === peerId) return;
-        peers[payload.sender] = { ...payload, t: Date.now() }; // our clock: phones and laptops disagree on time
-        seePerson({ cid: payload.sender, pid: payload.pid, name: payload.name, color: payload.color });
+        if (payload.sender === peerId || payload.pid === peerId) return;
+        if (payload.cid === clientId && !Object.values(people).some(p => p.pid === payload.pid && p.presence)) return;
+        const pKey = payload.pid || payload.sender;
+        peers[pKey] = { ...payload, t: Date.now() }; // our clock: phones and laptops disagree on time
+        seePerson({ cid: payload.cid || payload.sender, pid: payload.pid, name: payload.name, color: payload.color });
         if (payload.tool === 'laser') {
-          if (!peerLasers[payload.sender]) peerLasers[payload.sender] = { points: [] };
+          if (!peerLasers[pKey]) peerLasers[pKey] = { points: [] };
           if (payload.laserActive) {
-            peerLasers[payload.sender].points.push({ x: payload.wx, y: payload.wy, t: Date.now() });
+            peerLasers[pKey].points.push({ x: payload.wx, y: payload.wy, t: Date.now() });
           }
-          peerLasers[payload.sender].wx = payload.wx;
-          peerLasers[payload.sender].wy = payload.wy;
-          peerLasers[payload.sender].t = Date.now();
+          peerLasers[pKey].wx = payload.wx;
+          peerLasers[pKey].wy = payload.wy;
+          peerLasers[pKey].t = Date.now();
           renderBoard();
         }
         renderPeerCursors();
@@ -883,6 +887,14 @@
   function currentQ() { return QUESTIONS[currentIndex] || { id: 'empty', topic: 'Empty', num: '', difficulty: '', prompt: 'No questions loaded.', diagramHtml: '', type: 'mcq', choices: {}, answer: '', formulas: [] }; }
 
   async function switchQuestion(idx, fromRemote = false, forceReload = false) {
+    if (pState) {
+      clearTimeout(pState.timer);
+      if (pState.mode === 'stroke' && tool === 'pen' && !pState.snapped && window.__tiramisuFeel) {
+        tryScribbleErase(pState.obj);
+      }
+      pState = null;
+    }
+    if (dbWriteTimer) { clearTimeout(dbWriteTimer); dbWriteTimer = null; writeRoomDb(); }
     commitText();
     if (hasLoadedCurrentQ && QUESTIONS.length && currentQ().id !== 'empty') {
       await saveWorkspace();
@@ -2361,16 +2373,28 @@
 
     pushUndo();
     const s = { id: 'o_' + Date.now() + Math.random(), own: clientId, type: 'stroke', onDiagram: isInsideDiagram(pt), color: inkColor, width: tool === 'highlighter' ? inkWidth * 3.8 : inkWidth, alpha: tool === 'highlighter' ? 0.28 : 1, points: [pt] };
-    objects.push(s); pState = { mode: 'stroke', obj: s, t: Date.now() }; capturePtr(e);
-    if (snapOn && tool === 'pen') {
-      const delay = Number(settings.snapDelay) || 400;
-      pState.timer = setTimeout(() => {
-        if (pState && pState.mode === 'stroke' && Date.now() - pState.t >= delay - 60) {
-          const sn = trySnap(pState.obj);
-          if (sn) { const idx = objects.findIndex(o => o.id === pState.obj.id); if (idx !== -1) objects[idx] = sn; pState.snapped = true; renderBoard(); }
+    objects.push(s); pState = { mode: 'stroke', obj: s, t: Date.now(), t0: Date.now() }; capturePtr(e);
+    scheduleSnap();
+  }
+
+  function scheduleSnap() {
+    if (!pState || !snapOn || tool !== 'pen') return;
+    clearTimeout(pState.timer);
+    const delay = Number(settings.snapDelay) || 400;
+    pState.timer = setTimeout(() => {
+      if (pState && pState.mode === 'stroke' && Date.now() - pState.t >= delay - 60) {
+        const sn = trySnap(pState.obj);
+        if (sn) {
+          const idx = objects.findIndex(o => o.id === pState.obj.id);
+          if (idx !== -1) objects[idx] = sn;
+          pState.obj = sn;
+          pState.snapped = true;
+          renderBoard();
+          saveWorkspace();
+          broadcastObject(sn);
         }
-      }, delay);
-    }
+      }
+    }, delay);
   }
 
   function onBoardMove(e) {
@@ -2390,24 +2414,11 @@
     else if (pState.mode === 'erase') { const hit = hitTest(pt, isMine, true); if (hit) { objects = objects.filter(o => o.id !== hit.id); renderBoard(); } else eraseHint(pt); }
     else if (pState.mode === 'stroke' && !pState.snapped) {
       pState.obj.points.push(pt); pState.t = Date.now(); clearTimeout(pState.timer);
-      if (roomChannel && Date.now() - lastLiveStrokeSend > 65) {
+      if (roomChannel && Date.now() - (pState.t0 || 0) > 180 && Date.now() - lastLiveStrokeSend > 65) {
         lastLiveStrokeSend = Date.now();
         broadcastObject(pState.obj);
       }
-      if (snapOn && tool === 'pen') {
-        const delay = Number(settings.snapDelay) || 400;
-        pState.timer = setTimeout(() => {
-          if (pState && pState.mode === 'stroke' && Date.now() - pState.t >= delay - 60) {
-            const sn = trySnap(pState.obj);
-            if (sn) {
-              const idx = objects.findIndex(o => o.id === pState.obj.id);
-              if (idx !== -1) objects[idx] = sn;
-              pState.obj = sn; pState.snapped = true;
-              renderBoard(); broadcastObject(sn);
-            }
-          }
-        }, delay);
-      }
+      scheduleSnap();
       renderBoard();
     } else if (pState.mode === 'lasso') {
       const last = pState.pts[pState.pts.length - 1];
@@ -2456,7 +2467,7 @@
     }
   }
 
-  function onBoardUp() {
+  async function onBoardUp() {
     clearHold();
     laserActive = false;
     if (pState && pState.mode === 'textTap') { const p = pState; pState = null; openText(p.sx, p.sy, p.hit); return; }
@@ -2477,15 +2488,20 @@
         }
       }
     }
-    if (pState && pState.mode === 'stroke' && tool === 'pen' && !pState.snapped && window.__tiramisuFeel && tryScribbleErase(pState.obj)) pState.obj = null;
+    let scribbled = false;
+    if (pState && pState.mode === 'stroke' && tool === 'pen' && !pState.snapped && window.__tiramisuFeel && tryScribbleErase(pState.obj)) {
+      pState.obj = null;
+      scribbled = true;
+    }
     if (pState) {
       clearTimeout(pState.timer);
       const finishedObj = pState.obj;
-      const wasErase = pState.mode === 'erase';
+      const wasErase = pState.mode === 'erase' || scribbled;
       pState = null;
-      saveWorkspace();
+      renderBoard();
+      await saveWorkspace();
       if (finishedObj && !wasErase && objects.includes(finishedObj)) { broadcastObject(finishedObj); broadcastBoard(false, true); }
-      else broadcastBoard();
+      else broadcastBoard(false, scribbled);
     }
     closeUndo();
     renderBoard();
@@ -4154,7 +4170,8 @@
     const now = Date.now();
     const list = Object.values(people).filter(p => p.presence || now - p.t < 30000);
     const me = `<button class="av" data-cid="${clientId}" style="background:${myColor()}" title="${escHtml(myName())} (you)">${escHtml(initial(myName()))}</button>`;
-    m.innerHTML = roomChannel ? list.map(p => `<button class="av" data-cid="${p.cid}" style="background:${p.color || '#999'}" title="${escHtml(p.name)}">${escHtml(initial(p.name))}</button>`).join('') + me : '';
+    const aiAv = people['ai_tutor'] ? `<button class="av" data-cid="ai_tutor" style="background:${people['ai_tutor'].color}" title="Tiramisu AI">AI</button>` : '';
+    m.innerHTML = (roomChannel || people['ai_tutor']) ? list.filter(p => p.cid !== 'ai_tutor').map(p => `<button class="av" data-cid="${p.cid}" style="background:${p.color || '#999'}" title="${escHtml(p.name)}">${escHtml(initial(p.name))}</button>`).join('') + aiAv + (roomChannel ? me : '') : '';
     m.querySelectorAll('.av').forEach(b => b.onclick = (e) => { e.stopPropagation(); openPersonMenu(b.dataset.cid, b); });
     if (window.__tiramisuFeel) popNewAvatars();
   }
@@ -4173,11 +4190,12 @@
   $('moreBtn').onclick = (e) => { e.stopPropagation(); const open = !moreMenu.classList.contains('show'); closeMenus(); if (open) { moreMenu.classList.add('show'); $('moreBtn').classList.add('active'); } };
   moreMenu.addEventListener('click', (e) => { if (e.target.closest('.mi')) setTimeout(closeMenus, 0); });
   function closeMenus() {
-    ['moreMenu', 'personMenu', 'toolsSheet', 'timerPop'].forEach(id => $(id).classList.remove('show'));
+    ['moreMenu', 'aiMenu', 'personMenu', 'toolsSheet', 'timerPop'].forEach(id => $(id) && $(id).classList.remove('show'));
     $('moreBtn').classList.remove('active'); $('phoneMoreTools').classList.remove('active');
+    if ($('aiTutorBtn')) $('aiTutorBtn').classList.remove('active');
   }
   window.addEventListener('pointerdown', (e) => {
-    if (e.target.closest && e.target.closest('.menu, #moreBtn, #phoneMoreTools, #timerBtn, .av, #shapesBtn, #shapesMenu')) return;
+    if (e.target.closest && e.target.closest('.menu, #moreBtn, #aiTutorBtn, #phoneMoreTools, #timerBtn, .av, #shapesBtn, #shapesMenu')) return;
     closeMenus();
   }, true);
 
@@ -4213,9 +4231,9 @@
     const now = Date.now(), keep = new Set();
     Object.entries(peers).forEach(([key, p]) => {
       if (!Number.isFinite(p.wx)) return;
-      const person = people[key];
-      const here = person && (person.presence || now - person.t < 30000);
-      if (!here && now - p.t > 5000) return;            // left the room
+      const person = people[p.cid || key];
+      const here = (key === 'ai_tutor') || (person && (person.presence || now - person.t < 30000));
+      if (!here && now - p.t > 2500) return;            // left the room
       if (now - p.t > 20 * 60000) return;               // gone for ages
       keep.add(key);
       let el = curEls.get(key);
@@ -4257,7 +4275,8 @@
   };
   ['keydown', 'pointerdown', 'wheel', 'input'].forEach(ev => window.addEventListener(ev, keepAwake, { capture: true, passive: true }));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
-  function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: clientId, pid: peerId, name: myName(), color: myColor(), t: Date.now(), big: Date.now() < shakeUntil, cs: myCursorStyle(), ...extra }; return lastCurWire; }
+  
+function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: peerId, cid: clientId, pid: peerId, name: myName(), color: myColor(), t: Date.now(), big: Date.now() < shakeUntil, cs: myCursorStyle(), ...extra }; return lastCurWire; }
 
   // ---- ink belongs to the person who drew it ----
   const isMine = (o) => !o.own || o.own === clientId;
@@ -4491,13 +4510,17 @@
       .on('broadcast', { event: 'timer_req' }, ({ payload }) => { if (payload.sender !== peerId && timer.state !== 'idle') ch.send({ type: 'broadcast', event: 'timer', payload: { sender: peerId, ...timerWire() } }); })
       .on('broadcast', { event: 'follow' }, ({ payload }) => { if (payload.to !== clientId) return; if (payload.on) { followers.add(payload.from); lastCamSend = 0; sendCam(); const p = people[payload.from]; if (p) toast(`${p.name} is following your view`); } else followers.delete(payload.from); })
       .on('broadcast', { event: 'cam' }, ({ payload }) => { if (following && payload.cid === following.cid) applyView(payload); })
-      .on('broadcast', { event: 'bye' }, ({ payload }) => { delete people[payload.cid]; if (following && following.cid === payload.cid) stopFollow(); renderPeople(); });
+      .on('broadcast', { event: 'bye' }, ({ payload }) => { delete people[payload.cid]; if (payload.pid) delete peers[payload.pid]; delete peers[payload.cid]; if (following && following.cid === payload.cid) stopFollow(); renderPeople(); renderPeerCursors(); });
   }
   function onPresenceSync(st) {
-    const seen = new Set();
-    Object.values(st).flat().forEach(u => { if (!u.cid) return; seen.add(u.cid); seePerson(u); if (people[u.cid]) people[u.cid].presence = true; });
-    Object.values(people).forEach(p => { if (p.presence && !seen.has(p.cid)) { delete people[p.cid]; if (following && following.cid === p.cid) stopFollow(); } });
-    renderPeople();
+    const seen = new Set(), seenPids = new Set();
+    Object.entries(st).forEach(([k, arr]) => {
+      seenPids.add(k);
+      arr.forEach(u => { if (!u.cid) return; seen.add(u.cid); seePerson(u); if (people[u.cid]) people[u.cid].presence = true; });
+    });
+    Object.values(people).forEach(p => { if (p.cid !== 'ai_tutor' && p.presence && !seen.has(p.cid)) { delete people[p.cid]; if (following && following.cid === p.cid) stopFollow(); } });
+    Object.keys(peers).forEach(k => { if (k !== 'ai_tutor' && peers[k].pid && !seenPids.has(peers[k].pid) && Date.now() - peers[k].t > 2500) delete peers[k]; });
+    renderPeople(); renderPeerCursors();
   }
   function onRoomJoined() { hello(); renderPeople(); roomChannel.send({ type: 'broadcast', event: 'timer_req', payload: { sender: peerId } }); }
   function onRoomLeft() { Object.keys(people).forEach(k => delete people[k]); followers.clear(); if (following) { following = null; $('followFrame').classList.remove('show'); } renderPeople(); }
@@ -4894,5 +4917,197 @@
     here.forEach(c => avSeen.add(c));
   }
   window.__tiramisuFeel = true;
+
+  /* ==================== AI TUTOR (BODY, MOUSE, LASER & BOARD CAPTURE) ==================== */
+  function aiEndpoint() {
+    const u = (settings.sbUrl || (window.APP_CONFIG && window.APP_CONFIG.SUPABASE_URL) || '').trim().replace(/\/+$/, '');
+    return u ? u + '/functions/v1/ai-tutor' : '';
+  }
+  function showAiBubble(msg) {
+    const b = $('aiBubble'); if (!b) return;
+    if (!msg) { b.classList.remove('show'); return; }
+    $('aiBubbleText').textContent = msg;
+    b.classList.add('show');
+  }
+  if ($('aiBubbleClose')) $('aiBubbleClose').onclick = () => showAiBubble('');
+
+  function worldRectOf(el) {
+    const r = el.getBoundingClientRect();
+    return { x: (r.left - cam.x) / cam.z, y: (r.top - cam.y) / cam.z, w: r.width / cam.z, h: r.height / cam.z };
+  }
+  function groupUserBlocks() {
+    const mine = objects.filter(o => o.own !== 'ai_tutor' && o.type !== 'pin' && o.type !== 'grid');
+    const boxes = mine.map(o => ({ o, b: getBounds(o) }));
+    const groups = [], used = new Set();
+    const near = (a, b) => Math.max(0, Math.max(a.x, b.x) - Math.min(a.x + a.w, b.x + b.w)) < 45
+                        && Math.max(0, Math.max(a.y, b.y) - Math.min(a.y + a.h, b.y + b.h)) < 14;
+    for (let i = 0; i < boxes.length; i++) {
+      if (used.has(i)) continue;
+      const q = [i]; used.add(i);
+      let box = { ...boxes[i].b };
+      while (q.length) {
+        const cur = boxes[q.shift()].b;
+        for (let j = 0; j < boxes.length; j++) {
+          if (!used.has(j) && near(cur, boxes[j].b)) {
+            used.add(j); q.push(j);
+            const nx = Math.min(box.x, boxes[j].b.x), ny = Math.min(box.y, boxes[j].b.y);
+            box = { x: nx, y: ny, w: Math.max(box.x + box.w, boxes[j].b.x + boxes[j].b.w) - nx, h: Math.max(box.y + box.h, boxes[j].b.y + boxes[j].b.h) - ny };
+          }
+        }
+      }
+      groups.push(box);
+    }
+    groups.sort((a, b) => a.y - b.y || a.x - b.x);
+    return groups.map((box, idx) => ({ id: idx + 1, ...box }));
+  }
+
+  function captureBoardForAi() {
+    const q = currentQ();
+    const cardR = worldRectOf($('questionCard'));
+    let minX = cardR.x - 30, minY = cardR.y - 30, maxX = cardR.x + cardR.w + 30, maxY = cardR.y + cardR.h + 30;
+    const blocks = groupUserBlocks();
+    blocks.forEach(b => { minX = Math.min(minX, b.x - 36); minY = Math.min(minY, b.y - 30); maxX = Math.max(maxX, b.x + b.w + 36); maxY = Math.max(maxY, b.y + b.h + 30); });
+    const worldW = maxX - minX, worldH = maxY - minY, scale = Math.min(2, 1200 / Math.max(worldW, worldH));
+    const c = document.createElement('canvas');
+    c.width = Math.round(worldW * scale); c.height = Math.round(worldH * scale);
+    const g = c.getContext('2d');
+    g.scale(scale, scale); g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, worldW, worldH); g.translate(-minX, -minY);
+    g.strokeStyle = '#4A2E1E'; g.lineWidth = 2; g.strokeRect(cardR.x, cardR.y, cardR.w, cardR.h);
+    const imgEl = document.querySelector('#diagramBox img');
+    if (imgEl && imgEl.complete && imgEl.naturalWidth) {
+      const dr = worldRectOf(imgEl); g.drawImage(imgEl, dr.x, dr.y, dr.w, dr.h);
+    }
+    document.querySelectorAll('#qChoices .choice-chip').forEach(chip => {
+      const cr = worldRectOf(chip); g.strokeStyle = '#9CA3AF'; g.lineWidth = 1; g.strokeRect(cr.x, cr.y, cr.w, cr.h);
+      g.fillStyle = '#111111'; g.font = 'bold 14px Inter, sans-serif'; g.fillText(chip.dataset.choice || '', cr.x + 10, cr.y + cr.h / 2 + 5);
+    });
+    const prev = window.__satReplayObjs;
+    window.__satReplayObjs = objects.filter(o => o.own !== 'ai_tutor');
+    renderBoard(g, true);
+    window.__satReplayObjs = prev;
+    blocks.forEach(bl => {
+      g.save(); g.strokeStyle = 'rgba(142,91,232,0.5)'; g.lineWidth = 1.5; g.setLineDash([4, 3]);
+      g.strokeRect(bl.x - 4, bl.y - 4, bl.w + 8, bl.h + 8); g.setLineDash([]);
+      g.fillStyle = '#8E5BE8'; g.fillRect(bl.x - 24, bl.y - 4, 20, 18);
+      g.fillStyle = '#FFF'; g.font = 'bold 12px Inter, sans-serif'; g.fillText(String(bl.id), bl.x - 19, bl.y + 9);
+      g.restore();
+    });
+    return {
+      blocks,
+      payload: {
+        imageDataUrl: c.toDataURL('image/jpeg', 0.82),
+        questionText: q.prompt, choices: q.choices, pickedChoice: picked,
+        typedText: objects.filter(o => o.type === 'text' && o.own !== 'ai_tutor').map(o => o.text),
+        gridPoints: objects.filter(o => o.type === 'gpt').map(o => `(${o.gx}, ${o.gy})`)
+      }
+    };
+  }
+
+  async function moveAiMouse(wx, wy, ms = 320, big = false) {
+    const cur = peers['ai_tutor'] || { wx: 0, wy: 0 };
+    const x0 = cur.wx, y0 = cur.wy, t0 = performance.now();
+    return new Promise(res => {
+      function step(now) {
+        const k = Math.min(1, (now - t0) / ms), ease = 1 - Math.pow(1 - k, 3);
+        peers['ai_tutor'] = { sender: 'ai_tutor', cid: 'ai_tutor', name: 'Tiramisu AI', color: '#8E5BE8', wx: x0 + (wx - x0) * ease, wy: y0 + (wy - y0) * ease, tool: 'pen', cs: 'cake', big, t: Date.now() };
+        renderPeerCursors();
+        if (k < 1) requestAnimationFrame(step); else res();
+      }
+      requestAnimationFrame(step);
+    });
+  }
+
+  async function laserCircleBox(box) {
+    const cx = box.x + box.w / 2, cy = box.y + box.h / 2, rx = box.w / 2 + 12, ry = box.h / 2 + 10;
+    peerLasers['ai_tutor'] = { points: [], wx: cx + rx, wy: cy, t: Date.now() };
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2, px = cx + Math.cos(a) * rx, py = cy + Math.sin(a) * ry;
+      peers['ai_tutor'] = { sender: 'ai_tutor', cid: 'ai_tutor', name: 'Tiramisu AI', color: '#8E5BE8', wx: px, wy: py, tool: 'laser', t: Date.now() };
+      peerLasers['ai_tutor'].points.push({ x: px, y: py, t: Date.now() });
+      peerLasers['ai_tutor'].wx = px; peerLasers['ai_tutor'].wy = py; peerLasers['ai_tutor'].t = Date.now();
+      renderBoard(); renderPeerCursors();
+      await new Promise(r => setTimeout(r, 18));
+    }
+  }
+
+  async function playAiSteps(steps) {
+    const startX = 340; let cursorY = -230; const fs = 19;
+    for (const step of steps || []) {
+      if (step.say) showAiBubble(step.say);
+      for (const item of (step.draw || [])) {
+        let obj = null;
+        if (item.kind === 'text' && item.text) {
+          const tb = textBlock(item.text, fs);
+          obj = { id: newId(), own: 'ai_tutor', type: 'text', x: startX, y: cursorY, text: item.text, fontSize: fs, color: item.color || '#2A1D16' };
+          cursorY += tb.h + 10;
+        } else if (item.kind === 'arrow' || item.kind === 'line') {
+          obj = { id: newId(), own: 'ai_tutor', type: item.kind, x: startX + (item.x1 || 0), y: cursorY + (item.y1 || 0), w: (item.x2 || 40) - (item.x1 || 0), h: (item.y2 || 0) - (item.y1 || 0), color: item.color || '#D93A3A', width: 2.5 };
+        }
+        if (obj) {
+          await moveAiMouse(obj.x, obj.y, 240);
+          if (obj.type === 'text') {
+            const full = obj.text; obj.text = ''; objects.push(obj);
+            for (let i = 1; i <= full.length; i += 2) { obj.text = full.slice(0, i); renderBoard(); await new Promise(r => setTimeout(r, 16)); }
+            obj.text = full;
+          } else objects.push(obj);
+          renderBoard(); broadcastObject(obj);
+          await new Promise(r => setTimeout(r, 160));
+        }
+      }
+      await new Promise(r => setTimeout(r, 450));
+    }
+  }
+
+  async function askAiTutor(mode) {
+    const fn = aiEndpoint();
+    if (!fn) { toast('Add Supabase URL in Settings first'); return; }
+    people['ai_tutor'] = { cid: 'ai_tutor', name: 'Tiramisu AI', color: '#8E5BE8', presence: true, t: Date.now() };
+    renderPeople();
+    showAiBubble('Looking at your board…');
+    const { blocks, payload } = captureBoardForAi();
+    try {
+      const key = (settings.sbKey || (window.APP_CONFIG && window.APP_CONFIG.SUPABASE_ANON_KEY) || '').trim();
+      const res = await fetch(fn, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}`, apikey: key } : {}) },
+        body: JSON.stringify({ ...payload, mode })
+      });
+      const ans = await res.json();
+      if (!res.ok || ans.error) { showAiBubble(''); toast(ans.error || 'AI request failed'); return; }
+      pushUndo();
+      if (ans.say) showAiBubble(ans.say);
+      const box = ans.target ? blocks.find(b => b.id === ans.target) : null;
+      if (box) {
+        await moveAiMouse(box.x + box.w / 2, box.y + box.h / 2, 360, true);
+        await laserCircleBox(box);
+        if (ans.fix) {
+          const arrow = { id: newId(), own: 'ai_tutor', type: 'arrow', x: box.x + box.w + 8, y: box.y + box.h / 2, w: 32, h: 0, color: '#D93A3A', width: 2.2 };
+          const note = { id: newId(), own: 'ai_tutor', type: 'text', x: box.x + box.w + 48, y: box.y, text: ans.fix, fontSize: 18, color: '#8E5BE8' };
+          objects.push(arrow, note);
+          renderBoard(); broadcastObject(arrow); broadcastObject(note);
+        }
+      }
+      if (Array.isArray(ans.steps) && ans.steps.length) await playAiSteps(ans.steps);
+      await saveWorkspace(); broadcastBoard();
+    } catch (e) {
+      showAiBubble(''); toast('Could not reach AI Tutor');
+    }
+  }
+
+  if ($('aiTutorBtn')) {
+    $('aiTutorBtn').onclick = (e) => {
+      e.stopPropagation();
+      const m = $('aiMenu'), open = !m.classList.contains('show');
+      closeMenus();
+      if (open) { m.classList.add('show'); $('aiTutorBtn').classList.add('active'); }
+    };
+    document.querySelectorAll('#aiMenu [data-ai]').forEach(b => b.onclick = () => { closeMenus(); askAiTutor(b.dataset.ai); });
+    $('clearAiBtn').onclick = () => {
+      closeMenus(); pushUndo();
+      objects = objects.filter(o => o.own !== 'ai_tutor');
+      delete peers['ai_tutor']; delete peerLasers['ai_tutor'];
+      showAiBubble(''); renderBoard(); renderPeerCursors(); saveWorkspace(); broadcastBoard();
+    };
+  }
 
 })();

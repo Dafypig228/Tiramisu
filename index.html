@@ -616,6 +616,12 @@
     .tgroup { display:flex; align-items:center; gap:4px; border-radius:12px; }
     #timerBar.up { background:var(--k); } #timerBar.up .tbtn { color:var(--wh); }
     .people:empty, .people:empty + .sep { display:none; }
+    #aiMenu { top:76px; right:14px; }
+    .ai-bubble { position:fixed; left:50%; bottom:78px; transform:translateX(-50%); z-index:59; display:none; align-items:center; gap:10px; max-width:min(560px,92vw); padding:10px 14px; background:var(--wh); border:2px solid var(--k); border-radius:18px; box-shadow:0 4px 0 var(--k); font:500 15px/1.4 Fredoka,sans-serif; color:var(--tx); }
+    .ai-bubble.show { display:flex; animation:setIn .16s var(--settle); }
+    .ai-bubble .ai-tag { background:#8E5BE8; color:#fff; border:2px solid var(--k); border-radius:999px; padding:1px 9px; font-size:12px; font-weight:600; flex:none; }
+    .ai-bubble button { border:none; background:transparent; cursor:pointer; font-weight:700; color:var(--mut); padding:2px 6px; }
+    @media (max-width:640px) { .ai-bubble { bottom:calc(146px + env(safe-area-inset-bottom)); } #aiMenu { top:calc(70px + env(safe-area-inset-top)); right:10px; } }
   
     /* ===== NUET bank ===== */
     .nuet-back { position:fixed; inset:0; z-index:9000; display:none; align-items:center; justify-content:center; background:rgba(74,46,30,.28); }
@@ -740,11 +746,22 @@
   <span class="sep"></span>
   <button class="tbtn tb" id="tabFormulasBtn" title="Formulas (F)"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 5H7l6 7-6 7h10"/></svg><span class="lbl">Formulas</span><span class="kc" data-kb="formulas"></span></button>
   <button class="tbtn tb" id="tabDesmosBtn" title="Desmos (G)"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16h16"/><path d="M7 15c2.5-7 5-7 7.5-2.5S18 14 20 7"/></svg><span class="lbl">Desmos</span><span class="kc" data-kb="desmos"></span></button>
+  <button class="tbtn tb" id="aiTutorBtn" title="Ask Tiramisu AI to check your drawing or solve"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.8L18.5 9.5l-4.7 1.7L12 16l-1.8-4.8L5.5 9.5l4.7-1.7z"/><path d="M19 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg><span class="lbl">AI</span></button>
   <span class="sep ph-hide"></span>
   <button class="tbtn tb ph-hide" id="reactBtn" title="Send a reaction to the room (Tab, or press and hold on the board)" aria-label="React"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.6 14.2c.9 1.3 2 1.9 3.4 1.9s2.5-.6 3.4-1.9M9 9.6v.6M15 9.6v.6"/></svg><span class="lbl">React</span><span class="kc" data-kb="react"></span></button>
   <button class="tbtn tb" id="openRoomBtn" title="Draw on one board with friends: make a room and send the link"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="3"/><circle cx="16.5" cy="10" r="2.5"/><path d="M3.5 19c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5M14.5 15.5c2.5-.4 4.8.8 5.8 3.5"/></svg><span class="lbl" id="roomBadgeText">Invite to room</span></button>
   <button class="tbtn tb" id="moreBtn" title="Replay, picture, background, files, settings" aria-haspopup="menu"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="lbl">Menu</span></button>
 </div>
+
+<div class="menu" id="aiMenu" role="menu">
+  <div class="menu-head">Tiramisu AI</div>
+  <button class="mi" data-ai="check"><span>🔍 Check my drawing</span></button>
+  <button class="mi" data-ai="hint"><span>💡 Give me a hint</span></button>
+  <button class="mi" data-ai="solve"><span>✏️ Draw &amp; explain</span></button>
+  <span class="menu-sep"></span>
+  <button class="mi" id="clearAiBtn"><span>🧹 Clear AI ink</span></button>
+</div>
+<div class="ai-bubble" id="aiBubble"><span class="ai-tag">AI</span><span id="aiBubbleText" style="flex:1"></span><button id="aiBubbleClose" aria-label="Close">✕</button></div>
 
 <div class="menu" id="moreMenu" role="menu">
   <div class="menu-head">NUET</div>
