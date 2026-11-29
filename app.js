@@ -4357,8 +4357,9 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   }
   function renderPicker() {
     const tm = $('qpTopics');
+    const topics = [...new Set(QUESTIONS.map(q => q.topic))];
     const base = (q) => (filterDiff === 'all' || q.difficulty === filterDiff) && statusOk(q);
-    tm.innerHTML = [['ALL', 'All topics', QUESTIONS.filter(base).length], ...TOPICS.map(t => [t, t, QUESTIONS.filter(q => q.topic === t && base(q)).length])]
+    tm.innerHTML = [['ALL', 'All topics', QUESTIONS.filter(base).length], ...topics.map(t => [t, t, QUESTIONS.filter(q => q.topic === t && base(q)).length])]
       .map(([v, l, n]) => `<button data-v="${escHtml(v)}" class="${v === filterTopic ? 'on' : ''}">${escHtml(l)} <small>${n}</small></button>`).join('');
     tm.querySelectorAll('button').forEach(b => b.onclick = () => { filterTopic = b.dataset.v; afterFilter(); });
     segButtons($('qpDiff'), [['all', 'Any level'], ['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']], filterDiff, (v) => { filterDiff = v; afterFilter(); });
@@ -4367,8 +4368,8 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     const col = collectionIdx();
     $('qpJump').placeholder = `Jump to #  ·  1–${col.length}`;
     const groups = [];
-    col.forEach(i => { const q = QUESTIONS[i], key = q.topic + ' · ' + q.difficulty; let g = groups[groups.length - 1]; if (!g || g.key !== key) groups.push(g = { key, q, items: [] }); g.items.push(i); });
-    $('qpList').innerHTML = groups.map(g => `<div class="qp-sec"><h4>${escHtml(g.q.topic)} <span class="mut">· ${g.q.difficulty[0].toUpperCase() + g.q.difficulty.slice(1)}</span></h4><div class="qp-grid">${g.items.map(i => {
+    col.forEach(i => { const q = QUESTIONS[i], key = q.topic + ' · ' + (q.difficulty || ''); let g = groups[groups.length - 1]; if (!g || g.key !== key) groups.push(g = { key, q, items: [] }); g.items.push(i); });
+    $('qpList').innerHTML = groups.map(g => `<div class="qp-sec"><h4>${escHtml(g.q.topic)} ${g.q.difficulty ? `<span class="mut">· ${escHtml(g.q.difficulty[0].toUpperCase() + g.q.difficulty.slice(1))}</span>` : ''}</h4><div class="qp-grid">${g.items.map(i => {
       const q = QUESTIONS[i], st = progress[q.id] || {};
       const cls = i === currentIndex ? 'cur' : st.wrong ? 'bad' : st.solved ? 'ok' : '';
       return `<button class="qtile ${cls}" data-i="${i}" title="${escHtml(q.topic + ' · ' + q.num)}">${numOf(q)}${st.starred ? '<span class="st">★</span>' : ''}</button>`;
@@ -4918,18 +4919,40 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   }
   window.__tiramisuFeel = true;
 
-  /* ==================== AI TUTOR (BODY, MOUSE, LASER & BOARD CAPTURE) ==================== */
+  /* ==================== AI TUTOR (BODY, MOUSE, LASER, STEP PACING & TOOLS) ==================== */
   function aiEndpoint() {
     const u = (settings.sbUrl || (window.APP_CONFIG && window.APP_CONFIG.SUPABASE_URL) || '').trim().replace(/\/+$/, '');
     return u ? u + '/functions/v1/ai-tutor' : '';
   }
-  function showAiBubble(msg) {
-    const b = $('aiBubble'); if (!b) return;
-    if (!msg) { b.classList.remove('show'); return; }
-    $('aiBubbleText').textContent = msg;
+
+  let aiWaitResolver = null;
+  function showAiBubble(msg, nextLabel = '') {
+    const b = $('aiBubble'), txt = $('aiBubbleText'), nxt = $('aiNextBtn');
+    if (!b) return;
+    if (!msg) { b.classList.remove('show'); nxt.style.display = 'none'; return; }
+    // Convert \(...\) to $...$ so KaTeX renders it cleanly
+    const clean = String(msg).replace(/\\\(/g, '$').replace(/\\\)/g, '$').replace(/\\\[/g, '$$').replace(/\\\]/g, '$$');
+    txt.textContent = clean;
+    renderMath(txt);
+    if (nextLabel) { nxt.textContent = nextLabel; nxt.style.display = 'inline-block'; }
+    else { nxt.style.display = 'none'; }
     b.classList.add('show');
   }
-  if ($('aiBubbleClose')) $('aiBubbleClose').onclick = () => showAiBubble('');
+  function waitForNextStep(label) {
+    return new Promise(res => {
+      aiWaitResolver = res;
+      const nxt = $('aiNextBtn');
+      nxt.textContent = label;
+      nxt.style.display = 'inline-block';
+    });
+  }
+  if ($('aiNextBtn')) $('aiNextBtn').onclick = () => {
+    if (aiWaitResolver) { const r = aiWaitResolver; aiWaitResolver = null; r(); }
+  };
+  if ($('aiBubbleClose')) $('aiBubbleClose').onclick = () => {
+    if (aiWaitResolver) { const r = aiWaitResolver; aiWaitResolver = null; r('stop'); }
+    showAiBubble('');
+  };
 
   function worldRectOf(el) {
     const r = el.getBoundingClientRect();
@@ -4992,18 +5015,23 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
       g.fillStyle = '#FFF'; g.font = 'bold 12px Inter, sans-serif'; g.fillText(String(bl.id), bl.x - 19, bl.y + 9);
       g.restore();
     });
+    const availableFormulas = (q.formulas || []).map(id => {
+      const card = cardById(id);
+      return card ? { id: card.id, title: card.title } : null;
+    }).filter(Boolean);
     return {
       blocks,
       payload: {
         imageDataUrl: c.toDataURL('image/jpeg', 0.82),
         questionText: q.prompt, choices: q.choices, pickedChoice: picked,
+        availableFormulas,
         typedText: objects.filter(o => o.type === 'text' && o.own !== 'ai_tutor').map(o => o.text),
         gridPoints: objects.filter(o => o.type === 'gpt').map(o => `(${o.gx}, ${o.gy})`)
       }
     };
   }
 
-  async function moveAiMouse(wx, wy, ms = 320, big = false) {
+  async function moveAiMouse(wx, wy, ms = 360, big = false) {
     const cur = peers['ai_tutor'] || { wx: 0, wy: 0 };
     const x0 = cur.wx, y0 = cur.wy, t0 = performance.now();
     return new Promise(res => {
@@ -5026,44 +5054,89 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
       peerLasers['ai_tutor'].points.push({ x: px, y: py, t: Date.now() });
       peerLasers['ai_tutor'].wx = px; peerLasers['ai_tutor'].wy = py; peerLasers['ai_tutor'].t = Date.now();
       renderBoard(); renderPeerCursors();
-      await new Promise(r => setTimeout(r, 18));
+      await new Promise(r => setTimeout(r, 20));
     }
   }
 
-  async function playAiSteps(steps) {
+  function drawAiUnitCircle(x, y, deg, label) {
+    const r = 68, cx = x + r + 10, cy = y + r + 10, rad = (deg || 0) * Math.PI / 180;
+    const rx = cx + r * Math.cos(rad), ry = cy - r * Math.sin(rad);
+    const objs = [
+      { id: newId(), own: 'ai_tutor', type: 'circle', x: cx - r, y: cy - r, w: r * 2, h: r * 2, color: '#3D6BE0', width: 2.2 },
+      { id: newId(), own: 'ai_tutor', type: 'line', x: cx - r - 14, y: cy, w: r * 2 + 28, h: 0, color: '#9CA3AF', width: 1.5, dashed: true },
+      { id: newId(), own: 'ai_tutor', type: 'line', x: cx, y: cy - r - 14, w: 0, h: r * 2 + 28, color: '#9CA3AF', width: 1.5, dashed: true },
+      { id: newId(), own: 'ai_tutor', type: 'arrow', x: cx, y: cy, w: rx - cx, h: ry - cy, color: '#D93A3A', width: 2.5 },
+      { id: newId(), own: 'ai_tutor', type: 'angleArc', x: cx, y: cy, r: 24, a0: 0, a1: -rad, ccw: rad >= 0, color: '#D93A3A', width: 2 }
+    ];
+    if (label) objs.push({ id: newId(), own: 'ai_tutor', type: 'text', x: rx + 8, y: ry - 14, text: label, fontSize: 16, color: '#D93A3A' });
+    objs.forEach(o => { objects.push(o); broadcastObject(o); });
+    return r * 2 + 28;
+  }
+
+  async function playAiSteps(steps, blocks) {
     const startX = 340; let cursorY = -230; const fs = 19;
-    for (const step of steps || []) {
-      if (step.say) showAiBubble(step.say);
+    for (let sIdx = 0; sIdx < steps.length; sIdx++) {
+      const step = steps[sIdx];
+      const isLast = sIdx === steps.length - 1;
+      showAiBubble(`(${sIdx + 1}/${steps.length}) ${step.say || ''}`);
+
       for (const item of (step.draw || [])) {
-        let obj = null;
-        if (item.kind === 'text' && item.text) {
-          const tb = textBlock(item.text, fs);
-          obj = { id: newId(), own: 'ai_tutor', type: 'text', x: startX, y: cursorY, text: item.text, fontSize: fs, color: item.color || '#2A1D16' };
-          cursorY += tb.h + 10;
-        } else if (item.kind === 'arrow' || item.kind === 'line') {
-          obj = { id: newId(), own: 'ai_tutor', type: item.kind, x: startX + (item.x1 || 0), y: cursorY + (item.y1 || 0), w: (item.x2 || 40) - (item.x1 || 0), h: (item.y2 || 0) - (item.y1 || 0), color: item.color || '#D93A3A', width: 2.5 };
-        }
-        if (obj) {
-          await moveAiMouse(obj.x, obj.y, 240);
-          if (obj.type === 'text') {
-            const full = obj.text; obj.text = ''; objects.push(obj);
-            for (let i = 1; i <= full.length; i += 2) { obj.text = full.slice(0, i); renderBoard(); await new Promise(r => setTimeout(r, 16)); }
-            obj.text = full;
-          } else objects.push(obj);
+        if (item.kind === 'formula' && item.id) {
+          const already = boardWidgets.some(w => w.kind === 'formula' && w.formulaId === item.id);
+          if (!already) spawnFormulaOnBoard(item.id);
+        } else if (item.kind === 'desmos' && Array.isArray(item.lines)) {
+          putInDesmos(item.lines, { degreeMode: !!item.degreeMode });
+        } else if (item.kind === 'point_choice' && item.choice) {
+          const chip = document.querySelector(`#qChoices .choice-chip[data-choice="${item.choice}"]`);
+          if (chip) {
+            const box = worldRectOf(chip);
+            await moveAiMouse(box.x + box.w / 2, box.y + box.h / 2, 420, true);
+            await laserCircleBox(box);
+          }
+        } else if (item.kind === 'point_block' && item.id) {
+          const box = blocks.find(b => b.id === item.id);
+          if (box) {
+            await moveAiMouse(box.x + box.w / 2, box.y + box.h / 2, 420, true);
+            await laserCircleBox(box);
+          }
+        } else if (item.kind === 'unit_circle') {
+          await moveAiMouse(startX + 75, cursorY + 75, 320);
+          cursorY += drawAiUnitCircle(startX, cursorY, item.deg, item.label);
+          renderBoard();
+        } else if (item.kind === 'text' && item.text) {
+          const cleanText = String(item.text).replace(/\$/g, '');
+          const tb = textBlock(cleanText, fs);
+          const obj = { id: newId(), own: 'ai_tutor', type: 'text', x: startX, y: cursorY, text: '', fontSize: fs, color: item.color || '#2A1D16' };
+          await moveAiMouse(obj.x, obj.y + 10, 260);
+          objects.push(obj);
+          for (let i = 1; i <= cleanText.length; i += 2) {
+            obj.text = cleanText.slice(0, i);
+            renderBoard();
+            await new Promise(r => setTimeout(r, 24));
+          }
+          obj.text = cleanText;
+          cursorY += tb.h + 12;
           renderBoard(); broadcastObject(obj);
-          await new Promise(r => setTimeout(r, 160));
         }
+        await new Promise(r => setTimeout(r, 200));
       }
-      await new Promise(r => setTimeout(r, 450));
+
+      if (!isLast) {
+        const res = await waitForNextStep(`Next step (${sIdx + 2}/${steps.length}) →`);
+        if (res === 'stop') break;
+      } else {
+        $('aiNextBtn').style.display = 'none';
+      }
     }
   }
 
   async function askAiTutor(mode) {
     const fn = aiEndpoint();
     if (!fn) { toast('Add Supabase URL in Settings first'); return; }
+    if (aiWaitResolver) { const r = aiWaitResolver; aiWaitResolver = null; r('stop'); }
     people['ai_tutor'] = { cid: 'ai_tutor', name: 'Tiramisu AI', color: '#8E5BE8', presence: true, t: Date.now() };
     renderPeople();
-    showAiBubble('Looking at your board…');
+    showAiBubble('Thinking through the problem…');
     const { blocks, payload } = captureBoardForAi();
     try {
       const key = (settings.sbKey || (window.APP_CONFIG && window.APP_CONFIG.SUPABASE_ANON_KEY) || '').trim();
@@ -5078,7 +5151,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
       if (ans.say) showAiBubble(ans.say);
       const box = ans.target ? blocks.find(b => b.id === ans.target) : null;
       if (box) {
-        await moveAiMouse(box.x + box.w / 2, box.y + box.h / 2, 360, true);
+        await moveAiMouse(box.x + box.w / 2, box.y + box.h / 2, 380, true);
         await laserCircleBox(box);
         if (ans.fix) {
           const arrow = { id: newId(), own: 'ai_tutor', type: 'arrow', x: box.x + box.w + 8, y: box.y + box.h / 2, w: 32, h: 0, color: '#D93A3A', width: 2.2 };
@@ -5087,7 +5160,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
           renderBoard(); broadcastObject(arrow); broadcastObject(note);
         }
       }
-      if (Array.isArray(ans.steps) && ans.steps.length) await playAiSteps(ans.steps);
+      if (Array.isArray(ans.steps) && ans.steps.length) await playAiSteps(ans.steps, blocks);
       await saveWorkspace(); broadcastBoard();
     } catch (e) {
       showAiBubble(''); toast('Could not reach AI Tutor');
@@ -5103,7 +5176,9 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     };
     document.querySelectorAll('#aiMenu [data-ai]').forEach(b => b.onclick = () => { closeMenus(); askAiTutor(b.dataset.ai); });
     $('clearAiBtn').onclick = () => {
-      closeMenus(); pushUndo();
+      closeMenus();
+      if (aiWaitResolver) { const r = aiWaitResolver; aiWaitResolver = null; r('stop'); }
+      pushUndo();
       objects = objects.filter(o => o.own !== 'ai_tutor');
       delete peers['ai_tutor']; delete peerLasers['ai_tutor'];
       showAiBubble(''); renderBoard(); renderPeerCursors(); saveWorkspace(); broadcastBoard();
