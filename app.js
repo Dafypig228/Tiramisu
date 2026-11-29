@@ -1329,11 +1329,12 @@
     document.getElementById('shapesBtn').classList.toggle('active', nextTool === 'shape');
     boardCanvas.classList.toggle('pass-through', nextTool === 'cursor' && !spaceHeld);
     if (typeof refreshShields === 'function') refreshShields();
-    const pusheenCur = (typeof myCursorStyle === 'function' && myCursorStyle() === 'pusheen')
-      ? `url("data:image/svg+xml,${encodeURIComponent(cursorSvg('pusheen', myColor(), 32))}") 3 3, auto`
-      : null;
-    boardStage.style.cursor = nextTool === 'cursor' && pusheenCur ? pusheenCur : '';
-    boardCanvas.style.cursor = spaceHeld ? 'grab' : nextTool === 'select' ? (pusheenCur || 'default') : nextTool === 'text' ? 'text' : nextTool === 'eraser' ? 'cell' : 'crosshair';
+    const st = typeof myCursorStyle === 'function' ? myCursorStyle() : 'arrow';
+    const sz = (st === 'pusheen' || st === 'korilakkuma') ? 36 : 28;
+    const hs = Math.round(sz * 2 / 24);
+    const myCur = `url("data:image/svg+xml,${encodeURIComponent(cursorSvg(st, typeof myColor === 'function' ? myColor() : inkColor, sz))}") ${hs} ${hs}, auto`;
+    boardStage.style.cursor = spaceHeld ? 'grab' : myCur;
+    boardCanvas.style.cursor = spaceHeld ? 'grab' : nextTool === 'text' ? 'text' : myCur;
     if (nextTool !== 'select') { clearSel(); renderBoard(); }
     updateTray();
   }
@@ -4550,7 +4551,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
       if (b.classList.contains('taken')) { toast(b.title); return; }
       const old = myColor(); settings.myColor = b.dataset.c; settings.myColorPicked = true; saveSettings();
       if (String(inkColor).toLowerCase() === old.toLowerCase()) inkColor = settings.myColor;
-      renderMyColorSwatches(); renderColorPaletteNew(); renderPeople(); hello(); retrack(); renderCursorPicker();
+      renderMyColorSwatches(); renderColorPaletteNew(); renderPeople(); hello(); retrack(); renderCursorPicker(); setTool(tool, shapeType);
     });
   }
   function renderExtraInks() {
@@ -4660,7 +4661,8 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     }
   }, 120);
   // ---- Cursor styles: everyone sees yours. The tip is always at the top-left (2,2), so pointing stays exact. ----
-  const CURSOR_STYLES = [['arrow', 'Arrow'], ['plane', 'Paper plane'], ['pencil', 'Pencil'], ['spoon', 'Spoon'], ['cake', 'Tiramisu'], ['pusheen', 'Pusheen']];
+  // ---- Cursor styles: seen on your own screen + by everyone else. Tip is always at (2, 2). ----
+  const CURSOR_STYLES = [['arrow', 'Arrow'], ['plane', 'Paper plane'], ['pencil', 'Pencil'], ['spoon', 'Spoon'], ['cake', 'Tiramisu'], ['pusheen', 'Pusheen'], ['korilakkuma', 'Korilakkuma']];
   function cursorSvg(style, c, size = 24) {
     const K = '#4A2E1E', S = `stroke="${K}" stroke-width="2" stroke-linejoin="round"`;
     let body;
@@ -4669,17 +4671,41 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     else if (style === 'spoon') body = `<path d="M10.5 10.5L21 21" stroke="${K}" stroke-width="5.4" stroke-linecap="round"/><path d="M10.5 10.5L21 21" stroke="${c}" stroke-width="2.2" stroke-linecap="round"/><ellipse cx="6.6" cy="6.6" rx="6" ry="4.1" transform="rotate(45 6.6 6.6)" fill="${c}" ${S}/><ellipse cx="5.8" cy="5.8" rx="2.4" ry="1.3" transform="rotate(45 5.8 5.8)" fill="#fff" opacity=".55"/>`;
     else if (style === 'cake') body = `<path d="M2 2L21.5 10.5 10.5 21.5z" fill="#E9B977" ${S}/><path d="M15.6 7.9L7.9 15.6" stroke="#FFF4E0" stroke-width="3.2"/><path d="M19.2 9.5L9.5 19.2" stroke="#7A4B32" stroke-width="3"/><path d="M2 2L21.5 10.5 10.5 21.5z" fill="none" ${S}/><circle cx="17.6" cy="17.6" r="2.6" fill="${c}" ${S}/>`;
     else if (style === 'pusheen') body = `
-      <path d="M16.2 16.4L20.5 20.8Q21.6 21.8 22.0 20.8Q22.2 19.8 21.2 19.0L17.4 15.2" fill="#ABA096" stroke="${K}" stroke-width="1.3" stroke-linejoin="round"/>
-      <path d="M17.8 16.1L16.9 17.0M19.6 17.9L18.7 18.8" stroke="#5E524B" stroke-width="1.2" stroke-linecap="round"/>
-      <path d="M19.8 14.8L22.0 17.0M15.2 19.2L17.4 21.4" stroke="${K}" stroke-width="1" stroke-linecap="round"/>
-      <path d="M3.6 4.8L6.4 10.6L12.0 19.2Q13.2 20.4 14.4 19.2L19.2 14.0Q20.4 12.6 18.8 11.4L13.0 7.0L12.3 4.8L10.7 6.0L9.4 5.4L8.4 3.8L7.4 5.4L4.6 3.5Q3.5 3.6 4.2 4.8L6.8 6.8L6.2 7.5L4.2 5.2Q3.5 4.4 3.6 4.8Z" fill="#ABA096" stroke="${K}" stroke-width="1.4" stroke-linejoin="round"/>
-      <path d="M9.6 6.1L8.9 7.0M10.6 6.5L9.9 7.4" stroke="#5E524B" stroke-width="1" stroke-linecap="round"/>
-      <path d="M14.4 8.3L12.5 10.4M16.1 9.5L14.2 11.6" stroke="#5E524B" stroke-width="1.5" stroke-linecap="round"/>
-      <circle cx="8.1" cy="7.6" r="0.65" fill="${K}"/><circle cx="10.4" cy="8.7" r="0.65" fill="${K}"/>
-      <path d="M8.7 8.4c.2.4.6.4.8.1.2.4.6.4.8.1" fill="none" stroke="${K}" stroke-width="0.9" stroke-linecap="round"/>
-      <path d="M6.6 6.8L5.4 6.1M6.3 7.6L5.0 7.2M11.6 9.3L12.9 9.7M11.3 10.1L12.5 10.7" stroke="${K}" stroke-width="0.9" stroke-linecap="round"/>
-      <path d="M2.4 0.4L3 1.8 4.4 2.4 3 3 2.4 4.4 1.8 3 0.4 2.4 1.8 1.8z" fill="#DCE65E" stroke="${K}" stroke-width="0.9" stroke-linejoin="round"/>
-      <path d="M0.3 0.8L0.9 1.2M4.3 0.4L3.9 1.1M0.6 4.2L1.2 3.8" stroke="${K}" stroke-width="0.8" stroke-linecap="round"/>`;
+      <path d="M2 2Q5.5 2.4 7.5 4.2Q6.6 7.0 4.0 7.6Q2.2 5.4 2 2Z" fill="#FFA8B8" stroke="${K}" stroke-width="1.3" stroke-linejoin="round"/>
+      <path d="M19.2 9.6Q21.2 7.2 21.0 4.8Q20.4 4.1 19.6 4.7Q19.2 6.8 17.8 8.8" fill="#A59B92" stroke="${K}" stroke-width="1.2" stroke-linejoin="round"/>
+      <path d="M19.3 6.2L20.8 6.4M18.7 7.6L20.2 8.0" stroke="#5E524B" stroke-width="1.0" stroke-linecap="round"/>
+      <path d="M7.8 16.5C6.8 13.0 7.5 10.6 9.0 9.6L8.8 7.9L10.3 9.0Q11.4 8.7 12.2 9.0L13.4 7.8L13.8 9.2C16.6 8.2 21.6 9.0 21.8 13.2C22.0 16.2 19.6 17.6 16.8 17.5L15.5 17.5" fill="#A59B92" stroke="${K}" stroke-width="1.3" stroke-linejoin="round"/>
+      <path d="M15.4 9.0L17.0 10.6M17.4 9.0L19.2 10.7" stroke="#5E524B" stroke-width="1.3" stroke-linecap="round"/>
+      <path d="M10.8 9.0L10.8 9.8M11.7 9.0L11.7 9.8" stroke="#5E524B" stroke-width="0.9" stroke-linecap="round"/>
+      <circle cx="9.8" cy="11.6" r="0.6" fill="${K}"/><circle cx="12.7" cy="11.6" r="0.6" fill="${K}"/>
+      <ellipse cx="11.3" cy="12.1" rx="0.45" ry="0.4" fill="#F48FB1"/>
+      <path d="M10.7 11.4Q11.0 12.0 11.3 11.5Q11.6 12.0 11.9 11.4" fill="none" stroke="${K}" stroke-width="0.8" stroke-linecap="round"/>
+      <path d="M8.3 11.3L7.0 11.2M8.4 12.0L7.1 12.2M14.0 11.3L15.3 11.2M13.9 12.0L15.2 12.2" stroke="${K}" stroke-width="0.8" stroke-linecap="round"/>
+      <polygon points="6.2,16.4 17.6,16.4 15.6,21.6 4.2,21.6" fill="#FFA8B8" stroke="${K}" stroke-width="1.3" stroke-linejoin="round"/>
+      <polygon points="7.3,17.4 16.0,17.4 14.5,20.5 5.8,20.5" fill="#9BD1F2" stroke="${K}" stroke-width="0.9" stroke-linejoin="round"/>
+      <ellipse cx="10.7" cy="19.0" rx="1.4" ry="0.9" fill="#F6C85F" stroke="${K}" stroke-width="0.6"/>
+      <polygon points="12.0,19.0 13.0,18.3 13.0,19.7" fill="#F6C85F" stroke="${K}" stroke-width="0.6"/>
+      <ellipse cx="9.2" cy="16.4" rx="1.0" ry="0.65" fill="#A59B92" stroke="${K}" stroke-width="1.0"/>
+      <ellipse cx="13.2" cy="16.4" rx="1.0" ry="0.65" fill="#A59B92" stroke="${K}" stroke-width="1.0"/>`;
+    else if (style === 'korilakkuma') body = `
+      <path d="M4.2 4.3Q3.8 3.5 4.8 3.9L7.8 6.4L6.8 7.4Z" fill="#F8E9CE" stroke="${K}" stroke-width="1.2" stroke-linejoin="round"/>
+      <path d="M4.9 5.5Q4.4 4.8 5.4 5.0L8.2 7.2L7.2 8.2Z" fill="#F8E9CE" stroke="${K}" stroke-width="1.2" stroke-linejoin="round"/>
+      <circle cx="10.6" cy="4.4" r="1.8" fill="#F8E9CE" stroke="${K}" stroke-width="1.2"/><circle cx="10.6" cy="4.4" r="1.0" fill="#F49AC1"/>
+      <circle cx="5.4" cy="8.8" r="1.8" fill="#F8E9CE" stroke="${K}" stroke-width="1.2"/><circle cx="5.4" cy="8.8" r="1.0" fill="#F49AC1"/>
+      <circle cx="18.2" cy="11.4" r="1.0" fill="#F8E9CE" stroke="${K}" stroke-width="1.1"/>
+      <path d="M11.6 7.8L17.8 11.8Q20.0 13.6 18.2 15.8L17.2 16.8Q16.3 17.5 15.4 16.8Q14.4 18.2 12.4 16.8L8.4 11.4Z" fill="#F8E9CE" stroke="${K}" stroke-width="1.3" stroke-linejoin="round"/>
+      <ellipse cx="14.5" cy="14.2" rx="2.4" ry="2.0" transform="rotate(-40 14.5 14.2)" fill="#fff"/>
+      <circle cx="12.5" cy="12.2" r="1.25" fill="#C83E3B" stroke="${K}" stroke-width="0.9"/>
+      <circle cx="12.1" cy="11.9" r="0.22" fill="${K}"/><circle cx="12.9" cy="11.9" r="0.22" fill="${K}"/>
+      <circle cx="12.1" cy="12.6" r="0.22" fill="${K}"/><circle cx="12.9" cy="12.6" r="0.22" fill="${K}"/>
+      <ellipse cx="9.2" cy="8.9" rx="4.4" ry="3.8" transform="rotate(-35 9.2 8.9)" fill="#F8E9CE" stroke="${K}" stroke-width="1.3"/>
+      <circle cx="7.4" cy="9.2" r="0.65" fill="${K}"/><circle cx="10.2" cy="7.6" r="0.65" fill="${K}"/>
+      <ellipse cx="9.4" cy="9.4" rx="1.45" ry="1.05" transform="rotate(-35 9.4 9.4)" fill="#fff"/>
+      <circle cx="9.2" cy="8.9" r="0.45" fill="${K}"/>
+      <path d="M8.8 9.2c.2.4.6.3.7 0 .2.3.6.2.7-.2" fill="none" stroke="${K}" stroke-width="0.85" stroke-linecap="round"/>
+      <path d="M17.2 18.2L19.6 20.6M18.8 17.4L20.8 19.4M19.6 14.6L21.0 15.8M13.4 18.8L14.8 19.8" stroke="${K}" stroke-width="0.9" stroke-linecap="round"/>
+      <path d="M2.4 0.5L3 1.8 4.3 2.4 3 3 2.4 4.3 1.8 3 0.5 2.4 1.8 1.8z" fill="#DCE65E" stroke="${K}" stroke-width="0.9" stroke-linejoin="round"/>
+      <path d="M0.4 0.8L1.0 1.3M4.2 0.5L3.8 1.2M0.7 4.2L1.3 3.8" stroke="${K}" stroke-width="0.8" stroke-linecap="round"/>`;
     else body = `<path d="M2 2l15 8.2-6.6 1.6L7 18.5z" fill="${c}" ${S}/>`;
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 24 24" style="overflow:visible">${body}</svg>`;
   }
