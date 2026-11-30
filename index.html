@@ -148,11 +148,6 @@
     .q-list-item:hover { border-color:#111; }
     .q-list-item.active { background:#111; color:#fff; border-color:#111; }
 
-    .peek-window { position:fixed; top:64px; left:16px; width:460px; height:330px; min-width:260px; min-height:190px; background:#fff; border:1.5px solid #111; border-radius:10px; box-shadow:0 18px 45px rgba(0,0,0,0.18); z-index:65; display:none; flex-direction:column; resize:both; overflow:hidden; }
-    .peek-window.show { display:flex; }
-    .peek-head { display:flex; align-items:center; justify-content:space-between; gap:4px; padding:5px 8px; background:#f8f9fa; border-bottom:1px solid var(--border); cursor:move; font-size:11px; font-weight:700; }
-    .peek-viewport { flex:1; position:relative; overflow:hidden; cursor:grab; background:#fff; }
-    .peek-viewport img { position:absolute; top:0; left:0; transform-origin:0 0; pointer-events:none; }
 
     .modal-backdrop { position:fixed; inset:0; background:rgba(0,0,0,0.35); display:none; align-items:center; justify-content:center; z-index:95; padding:16px; }
     .modal-backdrop.show { display:flex; }
@@ -184,7 +179,6 @@
     .touch-ui .bw-head { padding:9px 10px; touch-action:none; }
     .touch-ui .bw-head button { padding:4px 9px; font-size:14px; }
     .touch-ui .bw-resize { width:28px; height:28px; touch-action:none; }
-    .touch-ui .peek-head, .touch-ui .peek-viewport { touch-action:none; }
     .touch-ui input, .touch-ui select, .touch-ui textarea { font-size:16px; } /* <16px makes iOS zoom the page on focus */
 
     /* ---------- shared Formulas window on the board ---------- */
@@ -218,7 +212,6 @@
       :root .dropdown { position:static; }
       :root .side-drawer { top:calc(72px + env(safe-area-inset-top)) !important; left:6px; right:6px; bottom:calc(6px + env(safe-area-inset-bottom)); width:auto; max-width:none; }
       body #exitZenBtn { top:calc(6px + env(safe-area-inset-top)); right:6px; }
-      .peek-window { left:6px !important; width:calc(100vw - 12px) !important; }
       .modal-backdrop { padding:6px; }
       .modal { max-height:92vh; }
     }
@@ -904,21 +897,6 @@
     <div id="photoList" style="display:flex;flex-direction:column;gap:8px;"></div>
   </div>
 </aside>
-
-<div class="peek-window" id="peekWindow">
-  <div class="peek-head" id="peekDrag">
-    <span>Desmos Photo (<span id="peekIdxText">1/1</span>)</span>
-    <div style="display:flex;gap:3px;align-items:center;">
-      <button class="tbtn" style="height:24px;padding:0 6px;" id="peekFocusExpr">Expr</button>
-      <button class="tbtn" style="height:24px;padding:0 6px;" id="peekFocusGraph">Graph</button>
-      <button class="tbtn" style="height:24px;padding:0 6px;" id="peekReset">1:1</button>
-      <input type="range" id="peekOpacity" min="35" max="100" value="100" style="width:46px;" />
-      <button class="tbtn active" style="height:24px;padding:0 7px;" id="peekPin">📌 Board</button>
-      <button class="tbtn" style="height:24px;padding:0 6px;" id="peekClose">✕</button>
-    </div>
-  </div>
-  <div class="peek-viewport" id="peekViewport"><img id="peekImg" alt="Desmos" /></div>
-</div>
 
 <!-- SETTINGS -->
 <div class="modal-backdrop" id="settingsBackdrop">

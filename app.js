@@ -70,7 +70,6 @@
       zen: 'KeyZ',
       formulas: 'KeyF',
       desmos: 'KeyG',
-      photos: 'KeyD',
       timer: 'KeyK',
       react: 'Tab'
     }
@@ -1197,7 +1196,7 @@
   });
 
   boardStage.addEventListener('wheel', (e) => {
-    if (e.target.closest('.side-drawer') || e.target.closest('.peek-window') || e.target.closest('.desmos-embed') || e.target.closest('.modal') || e.target.closest('.board-widget .bw-body')) return;
+    if (e.target.closest('.side-drawer') || e.target.closest('.desmos-embed') || e.target.closest('.modal') || e.target.closest('.board-widget .bw-body')) return;
     e.preventDefault();
     const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
     if (settings.wheelMode === 'alwaysZoom' || e.ctrlKey || e.metaKey) {
@@ -1218,7 +1217,6 @@
   }
   window.addEventListener('wheel', (e) => {
     if (!(e.ctrlKey || e.metaKey)) return;
-    if (e.target.closest && e.target.closest('.peek-window')) return; // the photo viewer zooms its photo
     e.preventDefault(); e.stopPropagation();
     if (e.target.closest && e.target.closest('.side-drawer, .modal')) return;
     ctrlWheelZoom(e, e.clientX, e.clientY);
@@ -2598,7 +2596,7 @@
 
   // Safari (iPad + Mac trackpads) sends pinch as "gesture" events; use them for board zoom, block page zoom.
   let gestureScale = 1;
-  const gestureOverUi = (e) => e.target && e.target.closest && e.target.closest('.desmos-embed, .side-drawer, .modal, .peek-window');
+  const gestureOverUi = (e) => e.target && e.target.closest && e.target.closest('.desmos-embed, .side-drawer, .modal');
   document.addEventListener('gesturestart', (e) => { e.preventDefault(); gestureScale = 1; }, { passive: false });
   document.addEventListener('gesturechange', (e) => {
     e.preventDefault();
@@ -3705,7 +3703,7 @@
     im.src = src;
   }
 
-  /* ==================== PHOTOS + PEEK + SOLO MODE ==================== */
+  /* ==================== PHOTOS + SOLO MODE ==================== */
   function renderPhotos() {
     document.getElementById('photoCount').textContent = desmosPhotos.length;
     const list = document.getElementById('photoList');
@@ -3718,11 +3716,9 @@
     desmosPhotos.forEach((p, idx) => {
       const row = document.createElement('div');
       row.style.cssText = 'border:1px solid #e5e7eb;border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:6px;';
-      row.innerHTML = `<img src="${p.src}" style="width:100%;max-height:130px;object-fit:contain;background:#fff;cursor:pointer;" />
-        <div style="display:flex;gap:4px;"><button class="tbtn active" data-act="pin" style="flex:1;">+ Board</button><button class="tbtn" data-act="peek" style="flex:1;border:1px solid #e5e7eb;">Peek</button><button class="tbtn" data-act="del" style="border:1px solid #e5e7eb;">✕</button></div>`;
-      row.querySelector('img').onclick = () => openPeek(idx);
+      row.innerHTML = `<img src="${p.src}" style="width:100%;max-height:130px;object-fit:contain;background:#fff;" />
+        <div style="display:flex;gap:4px;"><button class="tbtn active" data-act="pin" style="flex:1;">+ Board</button><button class="tbtn" data-act="del" style="border:1px solid #e5e7eb;">✕</button></div>`;
       row.querySelector('[data-act="pin"]').onclick = () => pinImageToBoard(p.src);
-      row.querySelector('[data-act="peek"]').onclick = () => openPeek(idx);
       row.querySelector('[data-act="del"]').onclick = () => { desmosPhotos = desmosPhotos.filter(x => x.id !== p.id); renderPhotos(); saveWorkspace(); };
       list.appendChild(row);
     });
@@ -3774,42 +3770,6 @@
       if (txt === clipToken || (clipNoSys && !txt)) { e.preventDefault(); pasteClip(); }
     }
   });
-
-  const peekWin = document.getElementById('peekWindow'), peekImg = document.getElementById('peekImg'), peekView = document.getElementById('peekViewport');
-  let peekIdx = 0, pZoom = 1, pX = 0, pY = 0;
-  function applyPeek() { peekImg.style.transform = `translate(${pX}px,${pY}px) scale(${pZoom})`; }
-  function fitPeek() { const vw = peekView.clientWidth || 450, iw = peekImg.naturalWidth || vw; pZoom = Math.min(1, vw / iw); pX = 0; pY = 0; applyPeek(); }
-  function openPeek(idx = 0) {
-    if (!desmosPhotos.length) { toast('Paste Desmos photo with Ctrl+V first'); return; }
-    peekIdx = (idx + desmosPhotos.length) % desmosPhotos.length;
-    peekImg.src = desmosPhotos[peekIdx].src;
-    document.getElementById('peekIdxText').textContent = `${peekIdx + 1}/${desmosPhotos.length}`;
-    peekWin.classList.add('show'); peekImg.onload = fitPeek; if (peekImg.complete) fitPeek();
-  }
-  document.getElementById('peekClose').onclick = () => peekWin.classList.remove('show');
-  document.getElementById('peekReset').onclick = fitPeek;
-  document.getElementById('peekOpacity').oninput = (e) => { peekWin.style.opacity = e.target.value / 100; };
-  document.getElementById('peekPin').onclick = () => { if (desmosPhotos[peekIdx]) pinImageToBoard(desmosPhotos[peekIdx].src); };
-  document.getElementById('peekFocusExpr').onclick = () => { const vw = peekView.clientWidth, iw = peekImg.naturalWidth || 1000; pZoom = Math.max(1, (vw * 2.1) / iw); pX = 0; pY = 0; applyPeek(); };
-  document.getElementById('peekFocusGraph').onclick = () => { const vw = peekView.clientWidth, iw = peekImg.naturalWidth || 1000; pZoom = Math.max(1, (vw * 1.45) / iw); pX = -(iw * 0.34) * pZoom; pY = 0; applyPeek(); };
-  let pDrag = null;
-  peekView.addEventListener('pointerdown', (e) => { if (e.button === 2) return; pDrag = { x: e.clientX - pX, y: e.clientY - pY }; peekView.setPointerCapture(e.pointerId); });
-  peekView.addEventListener('pointermove', (e) => { if (!pDrag) return; pX = e.clientX - pDrag.x; pY = e.clientY - pDrag.y; applyPeek(); });
-  peekView.addEventListener('pointerup', () => { pDrag = null; });
-  peekView.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    const clamped = Math.max(-45, Math.min(45, dy));
-    const speed = (Number(settings.zoomSpeed) || 22) / 10000;
-    pZoom = Math.min(4.5, Math.max(0.25, pZoom * Math.exp(-clamped * speed)));
-    applyPeek();
-  }, { passive: false });
-  (function dragPeekWin() {
-    const h = document.getElementById('peekDrag'); let d = null;
-    h.addEventListener('pointerdown', (e) => { if (e.target.tagName === 'BUTTON' || e.target.tagName === 'INPUT') return; const r = peekWin.getBoundingClientRect(); d = { ox: e.clientX - r.left, oy: e.clientY - r.top }; h.setPointerCapture(e.pointerId); });
-    h.addEventListener('pointermove', (e) => { if (!d) return; peekWin.style.left = Math.max(0, e.clientX - d.ox) + 'px'; peekWin.style.top = Math.max(0, e.clientY - d.oy) + 'px'; });
-    h.addEventListener('pointerup', () => { d = null; });
-  })();
 
   /* ==================== EXPORT PNG ==================== */
   document.getElementById('exportPngBtn').onclick = async () => {
@@ -3917,7 +3877,7 @@
   const settingsBackdrop = document.getElementById('settingsBackdrop');
   let listeningKeybind = null;
 
-  const KEY_LABELS = { cursor: 'Hand', select: 'Select', pen: 'Pen', highlighter: 'Highlighter', laser: 'Laser', eraser: 'Eraser', text: 'Text', zen: 'Zen mode', formulas: 'Formulas', desmos: 'Desmos', photos: 'Photos', timer: 'Timer', react: 'Reactions' };
+  const KEY_LABELS = { cursor: 'Hand', select: 'Select', pen: 'Pen', highlighter: 'Highlighter', laser: 'Laser', eraser: 'Eraser', text: 'Text', zen: 'Zen mode', formulas: 'Formulas', desmos: 'Desmos', timer: 'Timer', react: 'Reactions' };
   function populateSettingsUI() {
     document.getElementById('setSmartPass').checked = !!settings.smartPass;
     document.getElementById('setPanButton').value = String(settings.panButton);
@@ -4044,7 +4004,6 @@
       else if (e.code === kb.zen) toggleZen();
       else if (e.code === kb.formulas) openDrawerTab('formulas');
       else if (e.code === kb.desmos) document.getElementById('tabDesmosBtn').click();
-      else if (e.code === kb.photos) openPeek(peekIdx);
       else if (e.code === kb.timer) document.getElementById('timerBtn').click();
     }
   });
