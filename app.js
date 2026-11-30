@@ -1086,13 +1086,13 @@
     applyCamera();
   }
 
-  const PASSTHROUGH_SEL = '.bw-head, .bw-resize, .desmos-embed, .q-diagram-bar, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row, .k-interactive, .board-widget button, .board-widget input, .cw-top, .cw-view';
+  const PASSTHROUGH_SEL = '.bw-head, .bw-resize, .desmos-embed, #diagCopyBtn, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row, .k-interactive, .board-widget button, .board-widget input, .cw-top, .cw-view';
   function updateSmartPassThrough(clientX, clientY) {
     if (touchUI || pState || rightPan || spaceHeld) return;
     if (tool === 'cursor') { boardCanvas.classList.add('pass-through'); return; }
     if (!settings.smartPass) { boardCanvas.classList.remove('pass-through'); return; }
     const els = document.elementsFromPoint(clientX, clientY);
-    const sel = drawsOverWindows() ? '.board-widget, .q-diagram-bar, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row' : PASSTHROUGH_SEL;
+    const sel = drawsOverWindows() ? '.board-widget, #diagCopyBtn, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row' : PASSTHROUGH_SEL;
     const overInteractive = els.some(el => el.matches && el.matches(sel));
     boardCanvas.classList.toggle('pass-through', overInteractive);
   }
@@ -1246,26 +1246,7 @@
     box.style.transform = `scale(${diagramScale})`;
     const baseH = box.scrollHeight || 220;
     box.style.marginBottom = `${Math.max(0, (diagramScale - 1) * baseH)}px`;
-    document.getElementById('diagScaleText').textContent = Math.round(diagramScale * 100) + '%';
   }
-  function setDiagramScale(next) {
-    const prev = diagramScale;
-    diagramScale = Math.min(2.3, Math.max(0.7, Math.round(next * 100) / 100));
-    const ratio = diagramScale / prev;
-    const rect = getDiagramWorldRect();
-    for (const o of objects) {
-      if (!o.onDiagram) continue;
-      if (o.type === 'stroke') o.points = o.points.map(p => ({ x: rect.cx + (p.x - rect.cx) * ratio, y: rect.cy + (p.y - rect.cy) * ratio }));
-      else {
-        o.x = rect.cx + (o.x - rect.cx) * ratio; o.y = rect.cy + (o.y - rect.cy) * ratio;
-        if (o.w !== undefined) o.w *= ratio; if (o.h !== undefined) o.h *= ratio;
-      }
-    }
-    applyDiagramScaleUI(); renderBoard(); saveWorkspace(); broadcastBoard();
-  }
-  document.getElementById('diagMinusBtn').onclick = () => setDiagramScale(diagramScale - 0.15);
-  document.getElementById('diagPlusBtn').onclick = () => setDiagramScale(diagramScale + 0.15);
-  document.getElementById('diagResetBtn').onclick = () => setDiagramScale(1);
 
   /* ==================== DRAWING ENGINE ==================== */
   function resizeCanvas() {
@@ -2507,7 +2488,7 @@
   let pinch = null;
   let penSeen = false;
   let lastPenUp = 0;
-  const UI_TARGETS = '.board-widget, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .q-diagram-bar, .gridin-row, button, input, textarea, select, a';
+  const UI_TARGETS = '.board-widget, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, #diagCopyBtn, .gridin-row, button, input, textarea, select, a';
 
   function touchesDraw() { return !(settings.stylusOnly || penSeen); }
   function setPanHint() {

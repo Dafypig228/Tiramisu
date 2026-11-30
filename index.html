@@ -37,9 +37,6 @@
     .question-card { position:absolute; width:590px; left:-295px; top:-240px; background:rgba(255,255,255,0.95); border:1.5px solid #111; border-radius:12px; padding:16px 18px; box-shadow:0 2px 10px rgba(0,0,0,0.04); pointer-events:auto; }
     .q-meta { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--muted); margin-bottom:10px; }
     .q-diagram-wrap { display:flex; flex-direction:column; align-items:center; margin-bottom:10px; }
-    .q-diagram-bar { display:inline-flex; align-items:center; gap:4px; padding:2px 7px; border:1px solid var(--border); border-radius:6px; background:var(--soft); font-size:11px; margin-bottom:6px; }
-    .q-diagram-bar button { border:none; background:transparent; color:var(--ink); font-weight:700; cursor:pointer; padding:1px 5px; border-radius:4px; }
-    .q-diagram-bar button:hover { background:#e5e7eb; }
     .q-diagram-box { transform-origin:center top; display:inline-block; }
     .q-diagram-box table { border-collapse:collapse; font-size:12px; background:#fff; }
     .q-diagram-box th, .q-diagram-box td { border:1px solid #111; padding:4px 8px; text-align:center; }
@@ -183,7 +180,7 @@
     .touch-ui .sym-btn:hover { background:#f9fafb; color:#111; }
     .touch-ui .sym-btn:active { background:#111; color:#fff; }
     .touch-ui .choice-letter-hit { width:32px; height:32px; font-size:14px; }
-    .touch-ui .q-diagram-bar button { padding:5px 10px; }
+    .touch-ui #diagCopyBtn { padding:7px 12px; }
     .touch-ui .bw-head { padding:9px 10px; touch-action:none; }
     .touch-ui .bw-head button { padding:4px 9px; font-size:14px; }
     .touch-ui .bw-resize { width:28px; height:28px; touch-action:none; }
@@ -311,9 +308,8 @@
     #starQuestionBtn { width:36px; height:36px; border-radius:12px; display:inline-flex; align-items:center; justify-content:center; font-size:20px !important; color:var(--tx); }
     #starQuestionBtn:hover { background:var(--crm); }
     .q-prompt { font:400 17px/1.55 Fredoka, sans-serif; color:var(--tx); }
-    .q-diagram-bar { border:2px solid var(--k); border-radius:12px; background:var(--wh); font:500 13px Fredoka, sans-serif; padding:2px 6px; }
-    .q-diagram-bar button { font:600 13px Fredoka, sans-serif; border-radius:8px; }
-    .q-diagram-bar button:hover { background:var(--crm); }
+    #diagCopyBtn { display:inline-flex; align-items:center; border:2px solid var(--k); border-radius:12px; background:var(--wh); color:var(--tx); font:600 13px Fredoka, sans-serif; padding:3px 9px; margin-bottom:6px; cursor:pointer; }
+    #diagCopyBtn:hover { background:var(--crm); }
     .q-choices { grid-template-columns:1fr; gap:8px; }
     .choice-chip { min-height:50px; border:2px solid var(--k); border-radius:16px; box-shadow:0 2px 0 var(--k); background:var(--wh); font:500 17px Fredoka, sans-serif; padding:6px 12px 6px 10px; gap:12px; color:var(--tx); }
     .choice-letter-hit { width:32px; height:32px; border:2px solid var(--k); border-radius:50%; background:var(--wh); font:600 14px Fredoka, sans-serif; }
@@ -698,14 +694,7 @@
         </div>
       </div>
       <div class="q-diagram-wrap" id="qDiagramWrap">
-        <div class="q-diagram-bar hide-in-zen">
-          <span>Diagram</span>
-          <button id="diagMinusBtn">−</button>
-          <span id="diagScaleText" style="min-width:34px;text-align:center;font-weight:700;">100%</span>
-          <button id="diagPlusBtn">+</button>
-          <button id="diagResetBtn">1:1</button>
-          <button id="diagCopyBtn" title="Copy the figure onto the board">⧉ Copy</button>
-        </div>
+        <button id="diagCopyBtn" class="hide-in-zen" title="Copy the figure onto the board">⧉ Copy</button>
         <div class="q-diagram-box" id="diagramBox"></div>
       </div>
       <div class="q-prompt" id="qPrompt"></div>
