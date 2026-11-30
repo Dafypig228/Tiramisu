@@ -28,7 +28,7 @@
   <style>
     :root { --bg:#fff; --panel:#fff; --soft:#f8f9fa; --border:#e5e7eb; --ink:#111; --muted:#6b7280; --shadow:0 4px 18px rgba(0,0,0,0.08); }
     * { box-sizing: border-box; }
-    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:var(--bg); color:var(--ink); font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; user-select:none; }
+    html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; user-select:none; }
     .board-stage { position:relative; width:100vw; height:100vh; overflow:hidden; background:#fff; }
     .board-stage.grid-dot { background-image:radial-gradient(#d1d5db 1px,transparent 1px); background-size:22px 22px; }
     .board-stage.grid-square { background-image:linear-gradient(to right,#f1f5f9 1px,transparent 1px),linear-gradient(to bottom,#f1f5f9 1px,transparent 1px); background-size:24px 24px; }
@@ -212,7 +212,7 @@
     #selBar button:hover { background:#374151; }
     #keysHelp { position:fixed; inset:0; z-index:400; display:none; align-items:center; justify-content:center; background:rgba(17,24,39,.35); }
     #keysHelp.show { display:flex; }
-    #keysHelp .kh-card { background:#fff; border-radius:14px; padding:16px 18px; max-width:min(960px,94vw); max-height:88vh; overflow:auto; box-shadow:0 20px 50px rgba(0,0,0,.25); font-family:Inter, sans-serif; }
+    #keysHelp .kh-card { background:#fff; max-height:88vh; overflow:auto; }
     #keysHelp .kh-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
     #keysHelp .kh-head b { font-size:15px; }
     #keysHelp .kh-head button { border:none; background:#f3f4f6; border-radius:7px; padding:4px 9px; cursor:pointer; font-weight:700; }
@@ -220,7 +220,7 @@
     #keysHelp .kh-col { flex:1 1 240px; }
     #keysHelp h4 { margin:10px 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:#6b7280; }
     #keysHelp td { font-size:12.5px; padding:3px 10px 3px 0; vertical-align:top; }
-    #keysHelp kbd { display:inline-block; border:1px solid #d1d5db; border-bottom-width:2px; border-radius:5px; padding:0 5px; font:600 11px Inter, sans-serif; background:#f9fafb; margin:1px 0; }
+    #keysHelp kbd { display:inline-block; padding:0 5px; background:#f9fafb; margin:1px 0; }
     #keysHelp code { background:#f3f4f6; border-radius:4px; padding:0 4px; font-size:12px; }
     /* ================= TIRAMISU — sticker style ================= */
     :root { --tx:#2A1D16; --wh:#FFF9F0; --k:#4A2E1E; --mut:#6E5A4C; --crm:#F6E6D0; --yel:#EBC27A; --ok:#C9F2B5; --bad:#FFD3D3; --brd:#F7EBDA; --me:#3D6BE0; }
