@@ -783,7 +783,31 @@
         R`Opposite (vertical) angles are equal; all the way around a point is $360^\circ$.`
       ],
       example: { q: R`Angles $x$ and $3x$ form a straight line`, a: [R`$4x = 180$`, R`$x = 45$`] },
-      trap: R`Supplementary = $180$ (Straight), Complementary = $90$ (Corner).` })
+      trap: R`Supplementary = $180$ (Straight), Complementary = $90$ (Corner).` }),
+
+    C({ id: 'k_gcf', topic: 'advanced', badge: 'memo', title: 'Factor out the greatest common factor (GCF)',
+      keywords: 'factor out common factor gcf greatest common factor pull out factor of expression equivalent factored form x(…) 2xy(…)',
+      see: [R`"Which expression is equivalent to $16x^3y^2+14xy$?"`, R`"Which expression is a factor of $2x^2+38x+10$?"`],
+      pic: K.svg(360, 150,
+        K.t(10, 18, 'Take what EVERY term shares, out front', { s: 12, b: true }) +
+        K.t(10, 46, '16x³y² + 14xy', { s: 14, b: true }) +
+        K.t(10, 70, 'numbers: GCF(16, 14) = 2', { s: 12, c: blue, b: true }) +
+        K.t(10, 90, 'each letter: its SMALLEST power → x¹ y¹', { s: 12, c: blue, b: true }) +
+        K.t(10, 116, '= 2xy(8x²y + 7)', { s: 14, b: true, c: green }) +
+        K.t(10, 140, 'Check: multiply back → 16x³y² + 14xy ✓', { s: 11.5, c: '#374151' })),
+      formula: [R`$$ab + ac = a(b + c)$$`, R`$$6x^8y^2 + 12x^2y^2 = 6x^2y^2\,(x^6 + 2)$$`],
+      steps: [
+        R`Number part: the biggest number that divides <b>every</b> coefficient.`,
+        R`Letter part: each letter that is in <b>every</b> term, with its <b>smallest</b> power.`,
+        R`Divide each term by that factor to fill the parentheses: subtract the powers ($x^8 \div x^2 = x^6$).`,
+        R`Check by multiplying back. A term that was exactly the GCF leaves a $1$, not $0$.`
+      ],
+      example: { q: R`$8x^{10} - 8x^9 + 88x$`, a: [R`GCF $= 8x$`, R`$8x(x^9 - x^8 + 11)$`] },
+      trap: R`$x^8 \div x^2 = x^6$, not $x^4$: dividing subtracts powers. And $23x^3+2x^2+9x = x(23x^2+2x+9)$: the factor is only what all terms share.`,
+      desmos: { lines: [
+        { show: 'y = 16x^3 + 14x  (y set to 1)', latex: R`y=16x^3+14x` },
+        { show: 'y = 2x(8x^2 + 7)', latex: R`y=2x\left(8x^2+7\right)` }],
+        tip: 'Graph the original and a choice: same curve = equivalent. With two letters, give the other letter a number first (y = 1).' } })
   );
 
   window.SAT_FORMULAS = window.SAT_FORMULAS || [];
