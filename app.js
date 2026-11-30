@@ -150,9 +150,7 @@
 
   /* ==================== STATE ==================== */
   let currentIndex = 0;
-  const isPhone = () => window.innerWidth <= 640;
   function homeCam() {
-    if (isPhone()) { const z = Math.max(0.35, Math.min(1, (window.innerWidth - 14) / 600)); return { x: window.innerWidth / 2, y: 106 + 245 * z, z }; }
     return { x: window.innerWidth * 0.48, y: window.innerHeight * 0.48, z: 1 };
   }
   let cam = homeCam();
@@ -2245,7 +2243,6 @@
   function hideTip() { const b = document.getElementById('tipBox'); if (b) b.classList.remove('show'); tipShown = null; clearTimeout(tipTimer); }
   function maybeTip(t) {
     hideTip();
-    if (typeof isPhone === 'function' && isPhone()) return;
     if (document.body.classList.contains('zen-active')) return;
     const list = (TIPS[t] || []).filter(x => (!x.when || x.when()) && (tipSeen[x.id] || 0) < 2);
     if (!list.length) return;
@@ -2846,8 +2843,7 @@
     const vv = window.visualViewport;
     const vTop = vv ? vv.offsetTop : 0, vH = vv ? vv.height : window.innerHeight, vLeft = vv ? vv.offsetLeft : 0;
     const r = textBox.getBoundingClientRect(), bh = symBar.offsetHeight || 44;
-    if (isPhone()) { symBar.style.left = (vLeft + 6) + 'px'; symBar.style.top = (vTop + 6) + 'px'; }
-    else {
+    {
       symBar.style.left = Math.max(6, Math.min(r.left, window.innerWidth - symBar.offsetWidth - 6)) + 'px';
       const above = r.top - bh - 8;
       symBar.style.top = (above > vTop + 6 ? above : Math.min(r.bottom + 8, vTop + vH - bh - 6)) + 'px';
@@ -2861,7 +2857,7 @@
     const vv = window.visualViewport;
     const r = textBox.getBoundingClientRect();
     const bottom = (vv ? vv.offsetTop + vv.height : window.innerHeight) - 14;
-    const top = (vv ? vv.offsetTop : 0) + (isPhone() ? 62 : 14);
+    const top = (vv ? vv.offsetTop : 0) + 14;
     let dy = 0;
     if (r.bottom > bottom) dy = bottom - r.bottom; else if (r.top < top) dy = top - r.top;
     if (dy) { cam.y += dy; applyCamera(); } else layoutText();
@@ -3193,8 +3189,8 @@
 
   function spawnDesmosOnBoard(existing = null) {
     if (document.getElementById('desmosBoardWidget')) { toast('Desmos already on board'); return; }
-    const pos = isPhone() ? screenToWorld(8, 112) : screenToWorld(window.innerWidth * 0.56, window.innerHeight * 0.16);
-    const wd = existing || { id: 'bw_desmos', kind: 'desmos', x: pos.x, y: pos.y, w: isPhone() ? (window.innerWidth - 16) / cam.z : 460, h: isPhone() ? Math.min(460, window.innerHeight * 0.5) / cam.z : 390 };
+    const pos = screenToWorld(window.innerWidth * 0.56, window.innerHeight * 0.16);
+    const wd = existing || { id: 'bw_desmos', kind: 'desmos', x: pos.x, y: pos.y, w: 460, h: 390 };
     if (!existing) boardWidgets.push(wd);
     renderBoardWidget(wd); saveWorkspace();
     if (!existing) broadcastBoard();
@@ -3204,9 +3200,9 @@
   const TOPIC_NAMES = { linear: 'Linear', advanced: 'Advanced', ratios: 'Ratios & %', data: 'Data & Prob', geometry: 'Geometry', trig: 'Trig', circles: 'Circles', desmos: 'Desmos', strategy: 'Strategy' };
   function spawnCardsOnBoard() {
     if (document.getElementById('cardsBoardWidget')) { toast('Formulas window already on board'); return; }
-    const pos = isPhone() ? screenToWorld(8, 112) : screenToWorld(window.innerWidth * 0.03, window.innerHeight * 0.14);
+    const pos = screenToWorld(window.innerWidth * 0.03, window.innerHeight * 0.14);
     const wd = { id: 'bw_cards', kind: 'cards', x: pos.x, y: pos.y,
-      w: isPhone() ? (window.innerWidth - 16) / cam.z : 420, h: isPhone() ? (window.innerHeight - 240) / cam.z : 600,
+      w: 420, h: 600,
       topic: 'task', q: '', cardId: null, scroll: 0, uc: null };
     boardWidgets = boardWidgets.filter(w => w.id !== 'bw_cards');
     boardWidgets.push(wd); renderBoardWidget(wd); saveWorkspace(); broadcastBoard();
@@ -3224,9 +3220,8 @@
       </div>
       <div class="bw-resize"></div>`;
     const box = el.querySelector('.cw-zoom');
-    // Phones see the board zoomed out: enlarge this window's text locally so it stays readable (not shared).
     el._localZoom = () => {
-      const z = isPhone() ? Math.max(1, Math.min(2.2, 0.9 / cam.z)) : 1;
+      const z = 1;
       box.style.zoom = z; el.querySelector('.cw-top').style.zoom = z; el.querySelector('.bw-head').style.zoom = z;
       const sh = el.querySelector(':scope > .bw-shield'); if (sh) sh.style.top = el.querySelector('.bw-head').offsetHeight * z + 'px';
     };
@@ -4114,11 +4109,11 @@
   $('moreBtn').onclick = (e) => { e.stopPropagation(); const open = !moreMenu.classList.contains('show'); closeMenus(); if (open) { moreMenu.classList.add('show'); $('moreBtn').classList.add('active'); } };
   moreMenu.addEventListener('click', (e) => { if (e.target.closest('.mi')) setTimeout(closeMenus, 0); });
   function closeMenus() {
-    ['moreMenu', 'personMenu', 'toolsSheet', 'timerPop'].forEach(id => $(id).classList.remove('show'));
-    $('moreBtn').classList.remove('active'); $('phoneMoreTools').classList.remove('active');
+    ['moreMenu', 'personMenu', 'timerPop'].forEach(id => $(id).classList.remove('show'));
+    $('moreBtn').classList.remove('active');
   }
   window.addEventListener('pointerdown', (e) => {
-    if (e.target.closest && e.target.closest('.menu, #moreBtn, #phoneMoreTools, #timerBtn, .av, #shapesBtn, #shapesMenu')) return;
+    if (e.target.closest && e.target.closest('.menu, #moreBtn, #timerBtn, .av, #shapesBtn, #shapesMenu')) return;
     closeMenus();
   }, true);
 
@@ -4240,34 +4235,13 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     });
   };
 
-  // ---- pen tray: shows for drawing tools (desktop), on tapping the active pen (phone) ----
-  let trayOpen = false;
+  // ---- pen tray: shows for drawing tools ----
   function updateTray() {
     const drawing = ['pen', 'highlighter', 'shape', 'text'].includes(tool);
-    document.getElementById('inkStyleBar').classList.toggle('show', isPhone() ? (trayOpen && drawing) : drawing);
+    document.getElementById('inkStyleBar').classList.toggle('show', drawing);
   }
   document.querySelectorAll('#mainToolbar .tbtn[data-tool]').forEach(b => {
-    b.addEventListener('pointerdown', () => { b._wasActive = b.classList.contains('active'); });
-    b.addEventListener('click', () => { if (isPhone()) trayOpen = b._wasActive ? !trayOpen : false; updateTray(); });
-  });
-  boardStage.addEventListener('pointerdown', () => { if (trayOpen) { trayOpen = false; updateTray(); } });
-
-  // ---- phone: hide question, tools sheet ----
-  $('qCollapseBtn').onclick = (e) => {
-    e.stopPropagation();
-    const c = $('questionCard').classList.toggle('collapsed');
-    $('qCollapseBtn').textContent = c ? '▾' : '▴'; $('qCollapseBtn').title = c ? 'Show question' : 'Hide question';
-  };
-  $('phoneMoreTools').onclick = (e) => {
-    e.stopPropagation();
-    const s = $('toolsSheet'), open = !s.classList.contains('show'); closeMenus();
-    if (open) { s.classList.add('show'); $('phoneMoreTools').classList.add('active'); }
-  };
-  document.querySelectorAll('[data-sheet-tool]').forEach(b => b.onclick = (e) => {
-    e.stopPropagation(); const t = b.dataset.sheetTool; closeMenus();
-    if (t === 'shapes') shapesMenu.classList.add('show');
-    else if (t === 'react') openPicker(window.innerWidth / 2, window.innerHeight / 2);
-    else setTool(t);
+    b.addEventListener('click', () => { updateTray(); });
   });
 
   // ---- question picker ----
@@ -4300,7 +4274,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     $('qpList').querySelectorAll('.qtile').forEach(b => b.onclick = () => { closeQPicker(); switchQuestion(Number(b.dataset.i)); });
   }
   function afterFilter() { renderPicker(); renderQuestionBrowser(); updateNavText(); }
-  function openQPicker() { closeMenus(); renderPicker(); pickerBd.classList.add('show'); const cur = $('qpList').querySelector('.qtile.cur'); if (cur) cur.scrollIntoView({ block: 'center' }); if (!isPhone() && !('ontouchstart' in window)) $('qpJump').focus(); }
+  function openQPicker() { closeMenus(); renderPicker(); pickerBd.classList.add('show'); const cur = $('qpList').querySelector('.qtile.cur'); if (cur) cur.scrollIntoView({ block: 'center' }); if (!('ontouchstart' in window)) $('qpJump').focus(); }
   function closeQPicker() { pickerBd.classList.remove('show'); $('qpJump').value = ''; }
   $('openQuestionsBtn').onclick = () => pickerBd.classList.contains('show') ? closeQPicker() : openQPicker();
   $('qpClose').onclick = closeQPicker;

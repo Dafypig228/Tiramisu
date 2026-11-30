@@ -87,7 +87,6 @@
     .replay-bar .rp-title { font-size:12.5px; font-weight:800; margin-right:4px; white-space:nowrap; }
     .replay-bar button { border:none; background:rgba(255,255,255,0.14); color:#fff; border-radius:999px; padding:6px 10px; font-weight:800; cursor:pointer; white-space:nowrap; }
     .replay-bar button:hover { background:rgba(255,255,255,0.28); }
-    @media (max-width:640px) { .replay-bar { bottom:calc(100px + env(safe-area-inset-bottom)); } .replay-bar .rp-title { display:none; } #celebrateBanner { font-size:17px; padding:10px 16px; } }
     .desmos-frame { width:100%; height:100%; border:0; display:block; background:#fff; }
     /* a window you can draw across; tap it to use it */
     .bw-shield { position:absolute; left:0; right:0; bottom:0; display:none; z-index:6; cursor:crosshair; background:transparent; touch-action:none; }
@@ -206,16 +205,6 @@
 
     /* ---------- phones ---------- */
     .sh { display:none; }
-    @media (max-width:640px) {
-      .lbl, .ph-hide { display:none !important; }
-      .sh { display:inline; }
-      :root .dropdown { position:static; }
-      :root .side-drawer { top:calc(72px + env(safe-area-inset-top)) !important; left:6px; right:6px; bottom:calc(6px + env(safe-area-inset-bottom)); width:auto; max-width:none; }
-      body #exitZenBtn { top:calc(6px + env(safe-area-inset-top)); right:6px; }
-      .modal-backdrop { padding:6px; }
-      .modal { max-height:92vh; }
-    }
-
     .dd-sep { font-size:10px; font-weight:800; color:#9ca3af; text-transform:uppercase; letter-spacing:.06em; padding:6px 10px 2px; }
     #selBar { position:fixed; z-index:60; display:none; gap:2px; padding:3px; background:#111827; border-radius:9px; box-shadow:0 6px 18px rgba(0,0,0,.18); }
     #selBar.show { display:flex; }
@@ -262,7 +251,6 @@
     .tbtn.laser { padding:0 12px 0 8px; gap:6px; }
     .tbtn.laser.active { background:#FFE3E3; color:var(--tx); border-color:var(--k); }
     .inkdot { position:absolute; right:2px; bottom:2px; width:11px; height:11px; border-radius:50%; border:2px solid var(--wh); background:var(--me); display:none; }
-    .ph-only { display:none !important; }
     .logo { display:flex; align-items:center; gap:8px; padding:0 6px; }
     .logo-mark { width:28px; height:28px; border-radius:9px; border:2px solid var(--k); box-sizing:border-box; overflow:hidden; display:flex; flex-direction:column; transform:rotate(-6deg); box-shadow:0 2px 0 var(--k); flex:none; }
     .logo-mark span:nth-child(1) { height:8px; background:#7A4B32; } .logo-mark span:nth-child(2) { height:8px; background:#FFF4E0; border-top:2px solid var(--k); border-bottom:2px solid var(--k); } .logo-mark span:nth-child(3) { flex:1; background:#E9B977; }
@@ -320,7 +308,6 @@
     #checkStatusChip:active { transform:translateY(3px); box-shadow:none; }
     .gridin-input { border:2px solid var(--k); border-radius:14px; font:500 17px Fredoka, sans-serif; padding:10px 12px; box-shadow:0 2px 0 var(--k); }
     .gridin-input.correct { border-color:var(--k); background:var(--ok); } .gridin-input.wrong { border-color:var(--k); background:var(--bad); }
-    #qCollapseBtn { display:none; font-size:16px; width:36px; height:36px; min-width:36px; }
     /* windows on the board */
     .board-widget { border:2px solid var(--k); border-radius:22px; box-shadow:0 4px 0 var(--k); }
     .bw-head { background:var(--wh); border-bottom:2px solid var(--k); font:600 14px Fredoka, sans-serif; padding:6px 8px 6px 12px; }
@@ -434,38 +421,6 @@
     .touch-ui .tbtn { height:44px; min-width:44px; } .touch-ui .tbtn.ib { width:44px; } .touch-ui .bar { height:54px; }
     .touch-ui .bar-tray { bottom:82px; }
     @media (max-width:1180px) { .bar-tc { left:auto; right:14px; top:76px; transform:none; } }
-    @media (max-width:640px) {
-      .bar { height:52px; border-radius:18px; overflow:visible; }
-      .bar-tl { top:calc(10px + env(safe-area-inset-top)); left:10px; max-width:calc(100vw - 150px); }
-      .bar-tl .logo { display:none; }
-      #openQuestionsBtn { padding:0 4px; min-width:0; } #openQuestionsBtn .mut { display:none; }
-      .bar-tr { top:calc(10px + env(safe-area-inset-top)); right:10px; }
-      .bar-tr .people, .bar-tr .sep { display:none; }
-      .bar-tc { top:auto; bottom:calc(84px + env(safe-area-inset-bottom)); left:118px; right:auto; transform:none; height:48px; }
-      #openQuestionsBtn #qNavTopic { display:none; } #openQuestionsBtn #qNavText { display:inline; font-size:15px; color:var(--tx); font-weight:600; }
-      .bar-bc { bottom:calc(12px + env(safe-area-inset-bottom)); left:10px; right:10px; transform:none; justify-content:space-between; height:60px; }
-      .bar-bc .sep, .bar-bc [data-tool="select"], .bar-bc [data-tool="cursor"], .bar-bc #shapesBtn { display:none; }
-      .bar-bc .dropdown { width:0; }
-      .bar-bc .ph-only { display:inline-flex !important; }
-      .bar-bc .tbtn.laser { width:44px; padding:0; }
-      .inkdot { display:block; }
-      .bar-bl { bottom:calc(84px + env(safe-area-inset-bottom)); left:10px; height:48px; }
-      .bar-tray { bottom:calc(142px + env(safe-area-inset-bottom)); left:10px; right:10px; transform:none; height:52px; justify-content:space-between; }
-      .bar-tray .sep { display:none; }
-      .bar-tray .lbl { display:none; }
-      .tools-sheet { left:10px !important; right:10px; bottom:calc(84px + env(safe-area-inset-bottom)); top:auto !important; flex-direction:row; flex-wrap:wrap; }
-      .tools-sheet .mi { flex:1 1 40%; height:56px; border:2px solid var(--k); }
-      #moreMenu { top:calc(70px + env(safe-area-inset-top)); right:10px; }
-      .dropdown-menu { position:fixed; left:10px; right:10px; transform:none; bottom:calc(84px + env(safe-area-inset-bottom)); top:auto; }
-      #qCollapseBtn { display:inline-flex; }
-      .question-card.collapsed .q-diagram-wrap, .question-card.collapsed .q-prompt { display:none; }
-      .question-card.collapsed .q-choices { grid-template-columns:repeat(4,1fr); }
-      .question-card.collapsed .choice-chip > span:not(.choice-letter-hit):not(.pick-by) { display:none; }
-      .q-choices { grid-template-columns:1fr 1fr; }
-      .modal.settings { flex-direction:column; height:94vh; } .snavbar { width:auto; flex-direction:row; overflow-x:auto; border-right:0; border-bottom:2px solid var(--k); padding:8px; } .snavbar .stitle, .snavbar #resetSettingsBtn { display:none; } .snav span { display:none; } .spanes { padding:8px 14px; } .rangewrap input { width:140px; } .keygrid { grid-template-columns:1fr; } .emojigrid { grid-template-columns:repeat(8,minmax(0,1fr)); }
-      .qpick-back { padding:70px 8px 8px; } .qpick { max-height:calc(100vh - 80px); padding:12px; }
-      .toast { top:calc(72px + env(safe-area-inset-top)); bottom:auto; left:10px; right:10px; text-align:center; justify-content:center; }
-    }
     /* telegram stickers */
     .react-picker { flex-wrap:wrap; max-width:min(440px, calc(100vw - 12px)); }
     .rp-stk { flex-basis:100%; display:none; gap:4px; overflow-x:auto; padding:6px 2px 2px; border-top:2px dashed #EAD8C6; margin-top:4px; scrollbar-width:none; }
@@ -601,7 +556,6 @@
     @media (prefers-reduced-motion: reduce) { .d-draw,.d-fade,.d-rough,.d-clean,.d-hold,.d-pan,.d-dot,.d-type,.d-typed { animation:none !important; } .d-draw { stroke-dashoffset:0; } .d-rough,.d-type,.d-hold { opacity:0; } }
     /* narrower screens: names stay on tools; top labels fold first */
     @media (max-width:1180px) { .bar-tr .kc, .bar-tc .kc, #reactBtn .lbl, .logo-word, .bar-bl #boardZoomOut, .bar-bl #boardZoomReset, .bar-bl #boardZoomIn, .bar-bl .sep { display:none; } #keysHelpBody { grid-template-columns:1fr 1fr; } #keysHelpBody > :last-child { grid-column:1/-1; } }
-    @media (max-width:640px) { .bar-br, .tip, .q-hint { display:none !important; } .tbtn.tool { width:44px; height:44px; } .tbtn.tool .tl, .tbtn.tool .kc { display:none; } }
     .tgroup { display:flex; align-items:center; gap:4px; border-radius:12px; }
     #timerBar.up { background:var(--k); } #timerBar.up .tbtn { color:var(--wh); }
     .people:empty, .people:empty + .sep { display:none; }
@@ -682,7 +636,6 @@
       <div class="q-meta">
         <span id="qMetaLabel">Topic · Difficulty</span>
         <div style="display:flex;gap:10px;align-items:center;">
-          <button class="tbtn ib hide-in-zen" id="qCollapseBtn" title="Hide question">▴</button>
           <button type="button" class="tbtn tb" id="starQuestionBtn" title="Star it to find it again in the question list"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg><span>Star</span></button>
         </div>
       </div>
@@ -793,13 +746,6 @@
   <button class="tbtn tool" data-tool="text" title="Text and math (T)" aria-label="Text"><span class="kc" data-kb="text"></span><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6V4.5h14V6M12 4.5v15M9 19.5h6"/></svg><span class="tl">Text</span></button>
   <span class="sep"></span>
   <button class="tbtn tool laser" data-tool="laser" title="Laser: point for everyone, it fades (L)" aria-label="Laser"><span class="kc" data-kb="laser"></span><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="#E5484D" stroke-width="2" opacity=".45"/><circle cx="12" cy="12" r="4.8" fill="#E5484D" stroke="#2A1D16" stroke-width="1.8"/></svg><span class="tl">Laser</span></button>
-  <button class="tbtn ib ph-only" id="phoneMoreTools" aria-label="More tools"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 12h12M12 6v12"/></svg></button>
-</div>
-<div class="menu tools-sheet" id="toolsSheet" role="menu">
-  <button class="mi" data-sheet-tool="select"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l12 7.2-5.3 1.6-2.3 5.2z"/></svg><span>Select</span></button>
-  <button class="mi" data-sheet-tool="cursor"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6.5a1.5 1.5 0 013 0V15c0 3.5-2.6 6-6 6-2.6 0-4.3-1.3-5.4-3.4L4 14.6a1.5 1.5 0 012.6-1.5L8 15"/></svg><span>Hand</span></button>
-  <button class="mi" data-sheet-tool="shapes"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 20h9l-4.5-8z"/><circle cx="16.5" cy="8" r="4"/></svg><span>Shapes</span></button>
-  <button class="mi" data-sheet-tool="react"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.6 14.2c.9 1.3 2 1.9 3.4 1.9s2.5-.6 3.4-1.9M9 9.6v.6M15 9.6v.6"/></svg><span>React</span></button>
 </div>
 
 <div class="bar bar-br hide-in-zen" id="barBR"><button class="tbtn tb" id="keysHelpBtn" title="Every tool, gesture and key on one sheet. Hold ? to peek."><span class="q-ic" aria-hidden="true">?</span><span class="lbl">Keys &amp; gestures</span></button></div>
