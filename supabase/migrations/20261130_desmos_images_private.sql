@@ -34,3 +34,19 @@ create policy "desmos_images_update" on storage.objects
 create policy "desmos_images_delete" on storage.objects
   for delete to authenticated
   using (bucket_id = 'desmos-images' and owner = auth.uid());
+
+-- question_assets: nothing may touch it.
+--
+-- The table is empty and the client never calls it (app.js only uses
+-- user_profiles, rooms and the desmos-images bucket). Its one policy,
+-- assets_auth_all, let any signed-in user read and write every row -- and the
+-- app signs everyone in anonymously, so that is effectively everyone.
+--
+-- It has no owner column to key an owner-only policy on (id, room_or_user,
+-- question_id, desmos_state, desmos_photos, updated_at), so rather than invent
+-- a schema for a table nobody uses, RLS stays on with no permissive policy:
+-- closed to all clients. The real policy gets written when the table is wired
+-- up and there is something to own a row.
+
+drop policy if exists "assets_auth_all" on public.question_assets;
+alter table public.question_assets enable row level security;
