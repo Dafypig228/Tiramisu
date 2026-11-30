@@ -2042,15 +2042,6 @@
     }
     c.restore();
   }
-  function arcAngles(o, pt) {
-    // the arc starts where you first left the vertex and follows your finger around
-    const a = Math.atan2(pt.y - o.y, pt.x - o.x);
-    let d = a - o.a0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-    o.sweep = (o.sweep === undefined ? 0 : o.sweep);
-    let prev = o.sweep, cand = d; while (cand - prev > Math.PI) cand -= 2 * Math.PI; while (cand - prev < -Math.PI) cand += 2 * Math.PI;
-    o.sweep = Math.max(-2 * Math.PI + 0.05, Math.min(2 * Math.PI - 0.05, cand));
-    o.a1 = o.a0 + o.sweep; o.ccw = o.sweep < 0;
-  }
 
   /* ==================== LASSO / MULTI-SELECT ==================== */
   var multiSel = [];
@@ -2368,11 +2359,9 @@
     }
     if (tool === 'shape') {
       pushUndo();
-      const SNAPS = ['line', 'dashed', 'arrow', 'rightTriangle', 'isoTriangle', 'angleArc'];
+      const SNAPS = ['line', 'dashed', 'arrow', 'rightTriangle', 'isoTriangle'];
       const sp = (SNAPS.includes(shapeType) && snapToGrid(pt)) || pt;
-      const obj = { id: newId(), own: clientId, type: shapeType === 'dashed' ? 'line' : shapeType === 'tick2' ? 'tick' : shapeType, dashed: shapeType === 'dashed', onDiagram: isInsideDiagram(pt), x: sp.x, y: sp.y, w: 1, h: 1, color: inkColor, width: inkWidth };
-      if (shapeType === 'tick2') obj.n = 2;
-      if (shapeType === 'angleArc') { delete obj.w; delete obj.h; obj.r = 0; obj.a0 = null; }
+      const obj = { id: newId(), own: clientId, type: shapeType === 'dashed' ? 'line' : shapeType, dashed: shapeType === 'dashed', onDiagram: isInsideDiagram(pt), x: sp.x, y: sp.y, w: 1, h: 1, color: inkColor, width: inkWidth };
       objects.push(obj); pState = { mode: 'shape', obj }; capturePtr(e); return;
     }
 
@@ -2436,12 +2425,6 @@
       }
       if (roomChannel && Date.now() - lastLiveStrokeSend > 80) { lastLiveStrokeSend = Date.now(); broadcastBoard(); }
       renderBoard();
-    } else if (pState.mode === 'shape' && pState.obj.type === 'angleArc') {
-      const o = pState.obj, d = Math.hypot(pt.x - o.x, pt.y - o.y);
-      if (o.a0 == null) { if (d > 12 / cam.z) { o.r = d; o.a0 = Math.atan2(pt.y - o.y, pt.x - o.x); o.a1 = o.a0; o.sweep = 0; } }
-      else arcAngles(o, pt);
-      if (roomChannel && o.a0 != null && Date.now() - lastLiveStrokeSend > 65) { lastLiveStrokeSend = Date.now(); broadcastObject(o); }
-      renderBoard();
     } else if (pState.mode === 'shape') {
       const SN = ['line', 'arrow', 'rightTriangle', 'isoTriangle'];
       const ep = (SN.includes(pState.obj.type) && snapToGrid(pt)) || pt;
@@ -2477,9 +2460,6 @@
     laserActive = false;
     if (pState && pState.mode === 'textTap') { const p = pState; pState = null; openText(p.sx, p.sy, p.hit); return; }
     if (pState && pState.mode === 'lasso') { finishLasso(pState.pts); pState = null; renderBoard(); return; }
-    if (pState && pState.mode === 'shape' && pState.obj.type === 'angleArc' && pState.obj.a0 == null) {
-      const dead = pState.obj; objects = objects.filter(o => o !== dead); undoOpen = null; pState = null; renderBoard(); return;
-    }
     if (pState && pState.mode === 'stroke' && tool === 'pen' && !pState.snapped) {
       // a tap inside a coordinate grid drops a labelled point
       const s = pState.obj, xs = s.points.map(p => p.x), ys = s.points.map(p => p.y);
