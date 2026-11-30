@@ -193,6 +193,47 @@
   const peerLasers = {};
   const imgCache = new Map();
 
+  /* ---- pasted images live in the private desmos-images bucket ----
+     Boards store the object PATH. Anything that shows one asks for a signed URL
+     first; the URLs are cached until shortly before they expire. Boards saved
+     when the bucket was public hold a full URL instead: map it back to a path. */
+  const SIGNED_TTL = 3600;
+  const signedUrls = new Map();   // path -> { url, exp }
+  function assetPath(src) {
+    if (typeof src !== 'string' || !src) return null;
+    if (src.startsWith('data:') || src.startsWith('blob:')) return null;
+    const m = src.match(/\/desmos-images\/([^?#]+)/);
+    if (m) return decodeURIComponent(m[1]);
+    return src.includes('://') ? null : src;
+  }
+  function forgetSignedUrl(src) {
+    const path = assetPath(src);
+    if (path) signedUrls.delete(path);
+  }
+  async function resolveAsset(src) {
+    const path = assetPath(src);
+    if (!path || !sb) return src;
+    const hit = signedUrls.get(path);
+    if (hit && hit.exp > Date.now() + 60000) return hit.url;
+    try {
+      const { data, error } = await sb.storage.from('desmos-images').createSignedUrl(path, SIGNED_TTL);
+      if (error || !data || !data.signedUrl) return src;
+      signedUrls.set(path, { url: data.signedUrl, exp: Date.now() + SIGNED_TTL * 1000 });
+      return data.signedUrl;
+    } catch { return src; }
+  }
+  // Sets el.src from a stored path. On a dead signed URL, re-signs once.
+  function showAsset(el, src) {
+    resolveAsset(src).then(u => {
+      el.onerror = () => {
+        el.onerror = null;
+        forgetSignedUrl(src);
+        resolveAsset(src).then(u2 => { el.src = u2; });
+      };
+      el.src = u;
+    });
+  }
+
   /* ==================== SUPABASE CLIENT & LIVE MULTIPLAYER ==================== */
   let sb = null;
   let roomChannel = null;
@@ -1692,7 +1733,7 @@
         drawTextBlock(targetCtx, o.text || '', o.fontSize || 19, o.x, o.y);
       } else if (o.type === 'image') {
         let im = imgCache.get(o.src);
-        if (!im) { im = new Image(); im.onload = () => renderBoard(); im.src = o.src; imgCache.set(o.src, im); }
+        if (!im) { im = new Image(); im.onload = () => renderBoard(); imgCache.set(o.src, im); showAsset(im, o.src); }
         if (im.complete) { targetCtx.drawImage(im, o.x, o.y, o.w, o.h); targetCtx.strokeStyle = '#111'; targetCtx.lineWidth = 1; targetCtx.strokeRect(o.x, o.y, o.w, o.h); }
       }
       targetCtx.restore();
@@ -3695,7 +3736,7 @@
       objects.push({ id, own: clientId, type: 'image', src, x: pos.x, y: pos.y, w, h: w * ratio });
       selectedId = id; setTool('select'); renderBoard(); saveWorkspace(); broadcastBoard();
     };
-    im.src = src;
+    showAsset(im, src);
   }
 
   /* ==================== PHOTOS + SOLO MODE ==================== */
@@ -3711,8 +3752,9 @@
     desmosPhotos.forEach((p, idx) => {
       const row = document.createElement('div');
       row.style.cssText = 'border:1px solid #e5e7eb;border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:6px;';
-      row.innerHTML = `<img src="${p.src}" style="width:100%;max-height:130px;object-fit:contain;background:#fff;" />
+      row.innerHTML = `<img style="width:100%;max-height:130px;object-fit:contain;background:#fff;" />
         <div style="display:flex;gap:4px;"><button class="tbtn active" data-act="pin" style="flex:1;">+ Board</button><button class="tbtn" data-act="del" style="border:1px solid #e5e7eb;">✕</button></div>`;
+      showAsset(row.querySelector('img'), p.src);
       row.querySelector('[data-act="pin"]').onclick = () => pinImageToBoard(p.src);
       row.querySelector('[data-act="del"]').onclick = () => { desmosPhotos = desmosPhotos.filter(x => x.id !== p.id); renderPhotos(); saveWorkspace(); };
       list.appendChild(row);
@@ -3735,16 +3777,14 @@
         try {
           const fname = `${currentQ().id}_${Date.now()}.png`;
           const { error } = await sb.storage.from('desmos-images').upload(fname, file, { upsert: true });
-          if (!error) {
-            const { data } = sb.storage.from('desmos-images').getPublicUrl(fname);
-            if (data && data.publicUrl) src = data.publicUrl;
-          }
+          if (!error) src = fname;   // the path; signed on demand when shown
         } catch {}
       }
       if (settings.pasteTarget === 'question') {
         customDiagramImg = src;
         document.getElementById('qDiagramWrap').style.display = 'flex';
-        document.getElementById('diagramBox').innerHTML = `<img src="${src}" style="max-width:460px;max-height:260px;display:block;border:1px solid #e5e7eb;" />`;
+        document.getElementById('diagramBox').innerHTML = `<img style="max-width:460px;max-height:260px;display:block;border:1px solid #e5e7eb;" />`;
+        showAsset(document.getElementById('diagramBox').querySelector('img'), src);
         toast('Custom question image placed');
       } else {
         desmosPhotos.push({ id: 'p_' + Date.now(), src });
@@ -3843,7 +3883,8 @@
       if (d.customDiagramImg) {
         customDiagramImg = d.customDiagramImg;
         document.getElementById('qDiagramWrap').style.display = 'flex';
-        document.getElementById('diagramBox').innerHTML = `<img src="${customDiagramImg}" style="max-width:460px;max-height:260px;display:block;" />`;
+        document.getElementById('diagramBox').innerHTML = `<img style="max-width:460px;max-height:260px;display:block;" />`;
+        showAsset(document.getElementById('diagramBox').querySelector('img'), customDiagramImg);
       }
     }
   }
