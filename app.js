@@ -1,3 +1,5 @@
+import { idbGet, idbSet } from './src/core/db.js';
+
 (function () {
   const QUESTIONS = window.SAT_QUESTIONS || [];
   // Cards: only the new (v2) cards are shown. Old card ids are mapped to their replacements,
@@ -117,36 +119,6 @@
     return id;
   })();
   const peerId = 'p_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
-
-  /* ==================== INDEXEDDB ==================== */
-  let dbP = null;
-  function openDB() {
-    if (dbP) return dbP;
-    dbP = new Promise((res) => {
-      try {
-        const q = indexedDB.open('sat_wb_full_db', 1);
-        q.onupgradeneeded = (e) => e.target.result.createObjectStore('assets');
-        q.onsuccess = () => res(q.result); q.onerror = () => res(null);
-      } catch { res(null); }
-    });
-    return dbP;
-  }
-  async function idbSet(k, v) {
-    const db = await openDB();
-    if (!db) { try { localStorage.setItem('wbf_' + k, JSON.stringify(v)); } catch {} return; }
-    return new Promise((res) => {
-      const tx = db.transaction('assets', 'readwrite');
-      tx.objectStore('assets').put(v, k); tx.oncomplete = () => res(); tx.onerror = () => res();
-    });
-  }
-  async function idbGet(k) {
-    const db = await openDB();
-    if (!db) { try { return JSON.parse(localStorage.getItem('wbf_' + k)); } catch { return null; } }
-    return new Promise((res) => {
-      const tx = db.transaction('assets', 'readonly');
-      const r = tx.objectStore('assets').get(k); r.onsuccess = () => res(r.result ?? null); r.onerror = () => res(null);
-    });
-  }
 
   /* ==================== STATE ==================== */
   let currentIndex = 0;
