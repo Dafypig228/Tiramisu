@@ -4,7 +4,7 @@ Written for `ARCHITECTURE.md` section 6 step 4, and kept up to date as the moves
 land: it lists what is **still in `app.js`**. A module that has left is in
 "What has already moved out" below and nowhere else.
 
-At step 4 `app.js` was one IIFE of 4771 lines: **286 top-level functions** and **227 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them was below. It is 4531 lines now, and the tables shrink as the moves land.
+At step 4 `app.js` was one IIFE of 4771 lines: **286 top-level functions** and **227 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them was below. It is 4493 lines now, and the tables shrink as the moves land.
 
 Rules this follows, from section 0: one move per commit, no behaviour change,
 tools never call each other (they go through World and You).
@@ -114,7 +114,11 @@ Three modules have left and are not below any more:
   app.js passes `snapWorld()`.
 - `src/desk/board.js` — `objects`, as a `const` array that is never replaced,
   with `setObjects` and `keepObjects`. The eighteen places that reassigned it
-  call those instead.
+  call those instead. Then `workspaceKey`, `saveWorkspace` and `loadWorkspace`,
+  behind a Surface descriptor (`open()`, `storageKey`, `storageKeys`) that still
+  maps to the legacy keys, with the Desmos / photo / widget / figure payload
+  handed over through `bindExtras`. Then the whole undo stack, through
+  `bindUndo`.
 
 `core/errors`, `core/version` and `core/flags` are named in step 6 but do not
 exist in `app.js`, so there is nothing to move into them and no file was made.
@@ -192,17 +196,14 @@ CARD_MAP_OLD has moved to `src/world/migrations.js`. Nothing is left in `app.js`
 `src/you/log.js` already holds the contract (the verbs, `validate`, `isPanicFill`,
 `countsTowardModels`). These five are the live state that moves into it.
 
-### `desk/board` — 4
+### `desk/board` — 1
 
-`objects` has moved; see "What has already moved out". Save and load are what
-is left to go in, and they are the ones that decide what `BoardApi.open()` is.
+`objects`, save, load and the undo stack have all moved; see "What has already
+moved out". `homeCam` is the camera's, and it goes with `cam` to `desk/canvas`.
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `homeCam` | 35 | STATE |
-| `fn` | `workspaceKey` | 3512 | SAVE / LOAD / PACK |
-| `fn` | `saveWorkspace` | 3515 | SAVE / LOAD / PACK |
-| `fn` | `loadWorkspace` | 3522 | SAVE / LOAD / PACK |
+| `fn` | `homeCam` | 33 | STATE |
 
 ### `desk/canvas` — 30
 
@@ -290,20 +291,13 @@ is left to go in, and they are the ones that decide what `BoardApi.open()` is.
 | `fn` | `drawStamp` | 1717 | SMART SNAP |
 | `fn` | `drawMark` | 1928 | GEOMETRY MARKS |
 
-### `desk/undo` — 10
+### `desk/undo` — 0
 
-| | name | line | now in |
-|---|---|---|---|
-| `const` | `undoByQ` | 83 | STATE |
-| `const` | `redoByQ` | 84 | STATE |
-| `let` | `undoOpen` | 1194 | DRAWING ENGINE |
-| `fn` | `objMap` | 1195 | DRAWING ENGINE |
-| `fn` | `closeUndo` | 1196 | DRAWING ENGINE |
-| `fn` | `pushUndo` | 1205 | DRAWING ENGINE |
-| `fn` | `noteRemote` | 1210 | DRAWING ENGINE |
-| `fn` | `applyChanges` | 1211 | DRAWING ENGINE |
-| `fn` | `undo` | 1221 | DRAWING ENGINE |
-| `fn` | `redo` | 1228 | DRAWING ENGINE |
+All of it is in `src/desk/board.js`: the stacks, the open entry, `pushUndo`,
+`closeUndo`, `dropUndo` (what `undoOpen = null` in `cancelActiveStroke` was),
+`noteRemote`, `undo` and `redo`. It did not get a file of its own — undo is
+what the board does to itself, and splitting it from the array it rewrites
+would have meant handing that array out.
 
 ### `desk/select` — 21
 

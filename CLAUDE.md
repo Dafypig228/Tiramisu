@@ -125,6 +125,6 @@ The full list with reasons lives in the chat history he keeps (`chat.md`, outsid
 
 **Status (1 Dec 2026):** the split is running. Steps 1–6 are done (leftovers deleted, the Supabase fix live, `MAP.md`
 written, the contracts and `tools/check.mjs` in CI, the leaf code in `core/`). Step 7 moved the banks behind
-`world/catalog.js` and the device-local NUET bank behind `world/nuet.js`. Step 8 is running: smart snap is
-`desk/snap.js` and the board owns `objects` in `desk/board.js`. Next in step 8: save/load and the undo stack,
-then the renderer. `app.js` is down from 4771 lines to 4531.
+`world/catalog.js` and the device-local NUET bank behind `world/nuet.js`. Step 8 is running: smart snap is `desk/snap.js`, and
+`desk/board.js` owns `objects`, save/load behind a Surface descriptor (legacy keys kept) and the undo stack.
+Next in step 8: the camera, then the renderer and the pointer input. `app.js` is down from 4771 lines to 4493.
