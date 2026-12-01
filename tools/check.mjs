@@ -243,6 +243,61 @@ board.undo();
 expect('the stack is still there for the question it belongs to', board.objects[0].v === 1);
 board.setObjects([]);
 
+// the camera: three numbers, and everyone else hears about it
+const camera = await import(pathToFileURL(join(root, 'src/desk/camera.js')).href);
+let moves = 0;
+const stopCounting = camera.onCameraChange(() => { moves++; });
+camera.resetCamera(1000, 800);
+expect('home is the origin a little up and left of the middle, at 1:1',
+  camera.cam.x === 480 && camera.cam.y === 384 && camera.cam.z === 1);
+expect('a move tells the listeners', moves === 1);
+
+camera.panBy(20, -10);
+expect('panBy moves by that much', camera.cam.x === 500 && camera.cam.y === 374);
+camera.panTo(100, 100);
+expect('panTo moves to there, at the same zoom',
+  camera.cam.x === 100 && camera.cam.y === 100 && camera.cam.z === 1);
+
+// the point under the cursor must not move when the wheel zooms
+const underCursor = camera.screenToWorld(640, 400);
+camera.zoomAt(640, 400, 2);
+const stillThere = camera.screenToWorld(640, 400);
+expect('zooming keeps the point under the cursor where it is',
+  Math.abs(stillThere.x - underCursor.x) < 1e-9 && Math.abs(stillThere.y - underCursor.y) < 1e-9);
+expect('zoomAt multiplies the zoom', camera.cam.z === 2);
+
+camera.zoomAt(640, 400, 100);
+expect('a gesture cannot zoom past the limit', camera.cam.z === camera.MAX_Z);
+camera.zoomAt(640, 400, 0.0001);
+expect('nor below it', camera.cam.z === camera.MIN_Z);
+
+// pinch: the point the fingers landed on ends up under them now
+camera.setCamera({ x: 100, y: 100, z: 1 });
+const landedOn = camera.screenToWorld(300, 300);
+camera.zoomAnchored(300, 300, 500, 420, 1.5, { x: 100, y: 100, z: 1 });
+const nowUnder = camera.screenToWorld(500, 420);
+expect('pinch carries the point the fingers landed on to where they are now',
+  Math.abs(nowUnder.x - landedOn.x) < 1e-9 && Math.abs(nowUnder.y - landedOn.y) < 1e-9);
+
+// following a friend may sit outside the gesture limits
+camera.setCamera({ x: 0, y: 0, z: 3.6 });
+expect('setCamera does not clamp, so a follower can match a wider view',
+  camera.cam.z === 3.6);
+
+const camObject = camera.cam;
+camera.resetCamera(800, 600);
+expect('the camera is never replaced', camera.cam === camObject);
+expect('screen and world are inverses of each other', (() => {
+  const [sx, sy] = camera.worldToScreen(123, -45);
+  const w = camera.screenToWorld(sx, sy);
+  return Math.abs(w.x - 123) < 1e-9 && Math.abs(w.y + 45) < 1e-9;
+})());
+
+const before = moves;
+stopCounting();
+camera.panBy(1, 1);
+expect('a listener that stopped is not called again', moves === before);
+
 expect('the profiles pass their own checks', profiles.validate().ok);
 expect('NUET is 60 questions', profiles.totalQuestions(profiles.NUET) === 60);
 expect('NUET has no negative marking', profiles.NUET.negativeMarking === false);

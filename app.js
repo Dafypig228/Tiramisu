@@ -4,6 +4,10 @@ import {
   bindExtras, bindUndo, closeUndo, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
   open as openBoard, pushUndo, redo, saveWorkspace, setObjects, undo,
 } from './src/desk/board.js';
+import {
+  cam, onCameraChange, panBy, panTo, resetCamera, screenToWorld, setCamera, worldToScreen,
+  zoomAnchored, zoomAt,
+} from './src/desk/camera.js';
 import { polyWorld, trySnap, vadd, vdist, vmul, vsub } from './src/desk/snap.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/world/nuet.js';
@@ -34,10 +38,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
 
   /* ==================== STATE ==================== */
   let currentIndex = 0;
-  function homeCam() {
-    return { x: window.innerWidth * 0.48, y: window.innerHeight * 0.48, z: 1 };
-  }
-  let cam = homeCam();
+  resetCamera();   // the camera is desk/camera.js; this is where it starts
   let diagramScale = 1;
   let boardWidgets = [];
   let desmosPhotos = [];
@@ -985,6 +986,9 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   const boardCanvas = document.getElementById('boardCanvas');
   const ctx = boardCanvas.getContext('2d');
 
+  // Everything that happens on screen when the view moves. The camera knows
+  // none of it: it changes three numbers and says so, and this listens.
+  onCameraChange(applyCamera);
   function applyCamera() {
     worldLayer.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.z})`;
     document.getElementById('boardZoomReset').textContent = Math.round(cam.z * 100) + '%';
@@ -995,14 +999,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     if (window.__tiramisu) onCameraMoved();
     const cw = document.getElementById('cardsBoardWidget'); if (cw && cw._localZoom) cw._localZoom();
   }
-  window.__w2s = (x, y) => [cam.x + x * cam.z, cam.y + y * cam.z];
-  function screenToWorld(sx, sy) { return { x: (sx - cam.x) / cam.z, y: (sy - cam.y) / cam.z }; }
-  function zoomAt(sx, sy, factor) {
-    const nz = Math.min(3, Math.max(0.35, cam.z * factor));
-    const wx = (sx - cam.x) / cam.z, wy = (sy - cam.y) / cam.z;
-    cam.z = nz; cam.x = sx - wx * nz; cam.y = sy - wy * nz;
-    applyCamera();
-  }
+  window.__w2s = worldToScreen;
 
   const PASSTHROUGH_SEL = '.bw-head, .bw-resize, .desmos-embed, #diagCopyBtn, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row, .k-interactive, .board-widget button, .board-widget input, .cw-top, .cw-view';
   function updateSmartPassThrough(clientX, clientY) {
@@ -1108,7 +1105,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   boardStage.addEventListener('pointercancel', endPendingWin, true);
   window.addEventListener('pointermove', (e) => {
     if (!rightPan) return;
-    cam.x = e.clientX - rightPan.sx; cam.y = e.clientY - rightPan.sy; applyCamera();
+    panTo(e.clientX - rightPan.sx, e.clientY - rightPan.sy);
   });
   window.addEventListener('pointerup', () => {
     if (rightPan) { rightPan = null; boardStage.style.cursor = ''; setTool(tool, shapeType); }
@@ -1123,7 +1120,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       const speed = (Number(settings.zoomSpeed) || 22) / 10000;
       zoomAt(e.clientX, e.clientY, Math.exp(-clamped * speed));
     } else {
-      cam.x -= e.deltaX; cam.y -= e.deltaY; applyCamera();
+      panBy(-e.deltaX, -e.deltaY);
     }
   }, { passive: false });
 
@@ -1144,14 +1141,14 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     if (['Equal', 'NumpadAdd', 'Minus', 'NumpadSubtract', 'Digit0', 'Numpad0'].includes(e.code)) {
       e.preventDefault();
-      if (e.code === 'Digit0' || e.code === 'Numpad0') { cam = homeCam(); applyCamera(); }
+      if (e.code === 'Digit0' || e.code === 'Numpad0') resetCamera();
       else zoomAt(window.innerWidth / 2, window.innerHeight / 2, /Minus|Subtract/.test(e.code) ? 0.86 : 1.16);
     }
   }, true);
 
   document.getElementById('boardZoomOut').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 0.86);
   document.getElementById('boardZoomIn').onclick = () => zoomAt(window.innerWidth / 2, window.innerHeight / 2, 1.16);
-  document.getElementById('boardZoomReset').onclick = () => { cam = homeCam(); applyCamera(); };
+  document.getElementById('boardZoomReset').onclick = () => resetCamera();
 
   /* ==================== DIAGRAM SCALE + LINKED INK ==================== */
   function getDiagramWorldRect() {
@@ -2038,7 +2035,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       if (Math.hypot(e.clientX - pState.sx, e.clientY - pState.sy) > 10) pState = { mode: 'pan', sx: pState.sx - cam.x, sy: pState.sy - cam.y, pointerType: pState.pointerType, pointerId: pState.pointerId };
       return;
     }
-    if (pState.mode === 'pan') { cam.x = e.clientX - pState.sx; cam.y = e.clientY - pState.sy; applyCamera(); }
+    if (pState.mode === 'pan') panTo(e.clientX - pState.sx, e.clientY - pState.sy);
     else if (pState.mode === 'erase') { const hit = hitTest(pt, isMine, true); if (hit) { keepObjects(o => o.id !== hit.id); renderBoard(); } else eraseHint(pt); }
     else if (pState.mode === 'stroke' && !pState.snapped) {
       pState.obj.points.push(pt); pState.t = Date.now(); clearTimeout(pState.timer);
@@ -2158,10 +2155,9 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     const [a, b] = [...touchPts.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    const nz = Math.min(3, Math.max(0.35, pinch.z0 * d / pinch.d0));
-    const wx = (pinch.mx0 - pinch.cx0) / pinch.z0, wy = (pinch.my0 - pinch.cy0) / pinch.z0;
-    cam.z = nz; cam.x = mx - wx * nz; cam.y = my - wy * nz;
-    applyCamera();
+    // the world point the two fingers landed on goes where they are now
+    zoomAnchored(pinch.mx0, pinch.my0, mx, my, pinch.z0 * d / pinch.d0,
+      { x: pinch.cx0, y: pinch.cy0, z: pinch.z0 });
   }
   function cancelActiveStroke() {
     if (!pState) return;
@@ -2222,7 +2218,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       if (touchPts.size === 0 && tapGesture) { // two fingers tapped = undo, three = redo (like Goodnotes / Notability)
         const g = tapGesture; tapGesture = null;
         if (settings.tapUndo !== false && !g.moved && g.max >= 2 && Date.now() - g.start < 350) {
-          cam = { ...g.cam }; applyCamera(); // a tap shouldn't leave a tiny accidental zoom behind
+          setCamera(g.cam); // a tap shouldn't leave a tiny accidental zoom behind
           pinch = null; pState = null;
           if (g.max === 2) { undo(); toast('Undo'); } else { redo(); toast('Redo'); }
           return;
@@ -2518,7 +2514,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     const top = (vv ? vv.offsetTop : 0) + 14;
     let dy = 0;
     if (r.bottom > bottom) dy = bottom - r.bottom; else if (r.top < top) dy = top - r.top;
-    if (dy) { cam.y += dy; applyCamera(); } else layoutText();
+    if (dy) panBy(0, dy); else layoutText();
   }
   if (window.visualViewport) {
     window.visualViewport.addEventListener('resize', keepTextVisible);
@@ -4009,8 +4005,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     const fit = Math.min(window.innerWidth / (v.W || window.innerWidth), window.innerHeight / (v.H || window.innerHeight));
     const z = Math.max(0.2, Math.min(4, v.z * Math.min(1, fit)));
     applyingRemoteCam = true;
-    cam = { x: window.innerWidth / 2 - v.cx * z, y: window.innerHeight / 2 - v.cy * z, z };
-    applyCamera();
+    setCamera({ x: window.innerWidth / 2 - v.cx * z, y: window.innerHeight / 2 - v.cy * z, z });
     applyingRemoteCam = false;
   }
   function sendCam() {
