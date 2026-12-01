@@ -1,8 +1,16 @@
 import { idbGet, idbSet } from './src/core/db.js';
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
+import { initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
 
 (function () {
   initIdentity();   // who he is, before anything reads it
+  initSettings();   // what he has chosen, before anything reads it
+  // saveSettings() used to call these two directly; a leaf module does not
+  // reach back up into app.js, so it announces instead and they listen.
+  onSettingsSaved(() => {
+    if (typeof paintKeyHints === 'function') paintKeyHints();
+    syncProfileToSupabase();
+  });
   const QUESTIONS = window.SAT_QUESTIONS || [];
   // Cards: only the new (v2) cards are shown. Old card ids are mapped to their replacements,
   // so question links and cards already pinned on a board keep working.
@@ -35,64 +43,6 @@ import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setCli
   });
   const CK = window.CardKit;
   const cardApi = () => ({ renderMath, putInDesmos });
-
-  /* ==================== DEFAULT SETTINGS & PERSISTENCE ==================== */
-  const DEFAULT_SETTINGS = {
-    smartPass: true,
-    panButton: 2, // 2 = right click, 1 = middle click
-    wheelMode: 'ctrlZoom',
-    zoomSpeed: 22, // 22 => 0.0022 smooth touchpad scaling
-    stylusOnly: false,
-    defaultTool: 'pen',
-    defaultGrid: 'grid-dot',
-    snapDelay: 400,
-    laserFade: 1300,
-    textSize: 19,
-    colors: ['#2A1D16', '#D93A3A', '#1C9AA0', '#5A8F2E'],
-    myColor: null,
-    holdReact: true,
-    tapUndo: true,
-    scribbleErase: true,
-    cursorStyle: 'arrow',
-    timerSound: true,
-    quick: ['🤯', '🔥', '👏', '😂', '🤔', '😭', '💀', '❤️'],
-    stickers: [],
-    stickerPacks: [],
-    desmosAngles: 'deg',
-    zenProj: true,
-    pasteTarget: 'desmos',
-    sbUrl: '',
-    sbKey: '',
-    keybinds: {
-      cursor: 'Digit1',
-      select: 'KeyV',
-      pen: 'KeyP',
-      highlighter: 'KeyH',
-      laser: 'KeyL',
-      eraser: 'KeyE',
-      text: 'KeyT',
-      zen: 'KeyZ',
-      formulas: 'KeyF',
-      desmos: 'KeyG',
-      timer: 'KeyK',
-      react: 'Tab'
-    }
-  };
-
-  let settings = loadSettings();
-  function loadSettings() {
-    try {
-      const raw = localStorage.getItem('sat_wb_settings_v1');
-      if (!raw) return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-      const p = JSON.parse(raw);
-      return { ...DEFAULT_SETTINGS, ...p, keybinds: { ...DEFAULT_SETTINGS.keybinds, ...(p.keybinds || {}) } };
-    } catch { return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)); }
-  }
-  function saveSettings() {
-    try { localStorage.setItem('sat_wb_settings_v1', JSON.stringify(settings)); } catch {}
-    if (typeof paintKeyHints === 'function') paintKeyHints();
-    syncProfileToSupabase();
-  }
 
   /* ==================== STATE ==================== */
   let currentIndex = 0;
@@ -3913,7 +3863,7 @@ import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setCli
   document.getElementById('setDesmosAngles').onchange = (e) => { settings.desmosAngles = e.target.value; if (desmosCalc) desmosCalc.updateSettings({ degreeMode: e.target.value === 'deg' }); saveSettings(); };
   document.getElementById('setPasteTarget').onchange = (e) => { settings.pasteTarget = e.target.value; saveSettings(); };
   document.getElementById('testSbBtn').onclick = () => { settings.sbUrl = document.getElementById('setSbUrl').value; settings.sbKey = document.getElementById('setSbKey').value; saveSettings(); initSupabase(false); };
-  document.getElementById('resetSettingsBtn').onclick = () => { const mc = settings.myColor; settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)); settings.myColor = mc; inkColor = mc; saveSettings(); renderPickerQuick(); populateSettingsUI(); renderColorPalette(); applyGrid(settings.defaultGrid); toast('Settings reset'); };
+  document.getElementById('resetSettingsBtn').onclick = () => { const mc = resetSettings().myColor; inkColor = mc; saveSettings(); renderPickerQuick(); populateSettingsUI(); renderColorPalette(); applyGrid(settings.defaultGrid); toast('Settings reset'); };
 
   /* ==================== ROOM MODAL ==================== */
   const roomBackdrop = document.getElementById('roomBackdrop');
