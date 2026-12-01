@@ -3,12 +3,17 @@
 Written for `ARCHITECTURE.md` section 6 step 4. **Nothing has been moved.**
 This is the plan to argue with before any code moves.
 
-`app.js` is one IIFE of 4891 lines: **295 top-level functions** and **201 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them is below.
+`app.js` is one IIFE of 4884 lines: **294 top-level functions** and **236 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them is below.
 
 Rules this follows, from section 0: one move per commit, no behaviour change,
 tools never call each other (they go through World and You).
 
 ## Read this part first
+
+This is the second pass. The first one put the board pointer handlers in `ui/shell`,
+`renderBoard` in `desk/snap`, the undo stack in `desk/canvas`, solo celebrations and
+the reaction picker inside the lazy `features/room`, and the NUET modal's DOM in
+`world/`. All of that is fixed below. Writing it down is what caught it.
 
 ### Modules that are not in the section 6 layout
 
@@ -26,6 +31,9 @@ any of them into an existing module, say which:
 - **`ui/feel`** — not in the layout. The squash/pop/crumble animations.
 - **`ui/timer`** — not in the layout. The timer is a tool of its own and the room syncs it.
 - **`ui/cursors`** — not in the layout. The cursor styles everyone picked and liked.
+- **`ui/reactions`** — not in the layout. Your call on the review: the reaction picker and the quick-slot editor are used alone, not only in a room.
+- **`features/photos`** — not in the layout. Your call on the review: pasted photos are not Desmos calculator logic.
+- **`you/answer`** — not in the layout, and you did not name it. You said keep `picked` with `answerState`; this is where they went. `you/log` would do instead — say which.
 
 ### Two notes on the result
 
@@ -35,11 +43,37 @@ any of them into an existing module, say which:
   cursors, the timer, follow, the cursor styles, scribble erase, the quick-reaction
   editor) is a feature that was written after boot and is listed under its own
   module.
-- **`features/room` is the biggest by far (129).** That is honest, not a mistake:
+- **`features/room` is the biggest by far (124).** That is honest, not a mistake:
   multiplayer, presence, peer cursors, follow, reactions, stickers and the room
   modal are all one tangle today. It should end up as several files under
   `features/room/`. I have not guessed the split, because step 10 is where that
   gets decided and it depends on what the board API ends up looking like.
+
+### What the map does not list: the inline wiring
+
+The tables below are named declarations only. `app.js` also has **102 top-level
+`.onclick` / `.oninput` / `.onchange` assignments** and **78 top-level
+`addEventListener` calls** that run as the file is read, and only two `init*`
+functions (`initSupabase`, `initTopicDropdown`). That wiring is most of what
+`main.js` would otherwise become.
+
+So the rule for every move: **a handler moves with the thing it wires, inside an
+exported `init<Module>()` that `main.js` calls.** Nothing runs on import.
+`exportPngBtn.onclick` goes to `features/export`, the `checkStatusChip` handler to
+the module that owns the answer, the `keydown` listeners to the module that owns
+the keys. A handler left at the top level of a module makes that module impossible
+to load lazily, which is the whole point of `features/`.
+
+This is not in the tables because there is nothing to name. It is a rule for the
+moves, and the thing most likely to go wrong in them.
+
+- **One thing to settle: the sticker picker.** You put the reaction picker in
+  `ui/reactions` because it is used alone, and stickers in `features/room`. But
+  the sticker grid is part of that same picker, so as written, picking a sticker
+  while solo would reach into a module that only loads in a room. Either stickers
+  come out to `ui/reactions` with the rest of the picker and only the *sending*
+  stays in `features/room`, or stickers really are room-only and the picker hides
+  them when alone. Your call.
 
 ### The three hard parts
 
@@ -86,9 +120,9 @@ appears below.
 | `fn` | `renderMath` | 100 | HELPERS |
 | `let` | `clientId` | 114 | HELPERS |
 | `const` | `peerId` | 119 | HELPERS |
-| `const` | `$` | 4097 | BOOT |
-| `const` | `initial` | 4099 | BOOT |
-| `fn` | `toastAction` | 4439 | BOOT |
+| `const` | `$` | 4090 | BOOT |
+| `const` | `initial` | 4092 | BOOT |
+| `fn` | `toastAction` | 4432 | BOOT |
 
 ### `core/db` — 4
 
@@ -113,7 +147,7 @@ appears below.
 | `fn` | `initSupabase` | 246 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `syncProfileToSupabase` | 285 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 
-### `world/catalog` — 10
+### `world/catalog` — 9
 
 | | name | line | now in |
 |---|---|---|---|
@@ -126,9 +160,8 @@ appears below.
 | `const` | `CK` | 32 | (before any section) |
 | `let` | `currentIndex` | 152 | STATE |
 | `let` | `hasLoadedCurrentQ` | 173 | STATE |
-| `let` | `progress` | 175 | STATE |
 
-### `world/objects` — 32
+### `world/objects` — 19
 
 | | name | line | now in |
 |---|---|---|---|
@@ -138,32 +171,19 @@ appears below.
 | `fn` | `currentQ` | 925 | QUESTION LOADING & SWITCHING |
 | `fn` | `switchQuestion` | 927 | QUESTION LOADING & SWITCHING |
 | `fn` | `updateStarUI` | 1008 | QUESTION LOADING & SWITCHING |
-| `let` | `answerState` | 1022 | QUESTION LOADING & SWITCHING |
 | `const` | `escHtml` | 1023 | QUESTION LOADING & SWITCHING |
-| `fn` | `paintAnswer` | 1024 | QUESTION LOADING & SWITCHING |
 | `fn` | `setAnswer` | 1042 | QUESTION LOADING & SWITCHING |
 | `let` | `gridSendTimer` | 1047 | QUESTION LOADING & SWITCHING |
-| `let` | `missedThisVisit` | 1056 | QUESTION LOADING & SWITCHING |
-| `const` | `NUET_SECTIONS` | 3540 | NUET BANK |
-| `fn` | `nuetDb` | 3541 | NUET BANK |
-| `fn` | `nuetAll` | 3542 | NUET BANK |
-| `fn` | `nuetPut` | 3543 | NUET BANK |
-| `fn` | `nuetDel` | 3544 | NUET BANK |
-| `fn` | `nuetToQ` | 3545 | NUET BANK |
-| `fn` | `loadNuetQuestions` | 3546 | NUET BANK |
-| `fn` | `photoToJpeg` | 3550 | NUET BANK |
-| `const` | `nuetUI` | 3555 | NUET BANK |
-| `fn` | `nuetRender` | 3556 | NUET BANK |
-| `fn` | `nuetAnswer` | 3563 | NUET BANK |
-| `fn` | `nuetFinish` | 3572 | NUET BANK |
-| `fn` | `nuetAddFiles` | 3580 | NUET BANK |
-| `const` | `nm` | 3602 | NUET BANK |
-| `fn` | `initTopicDropdown` | 3606 | NUET BANK |
-| `fn` | `renderQuestionBrowser` | 3618 | NUET BANK |
-| `let` | `formulaTopic` | 3631 | NUET BANK |
-| `fn` | `filterCards` | 3632 | NUET BANK |
-| `fn` | `renderFormulas` | 3644 | NUET BANK |
-| `fn` | `pinImageToBoard` | 3729 | NUET BANK |
+| `const` | `NUET_SECTIONS` | 3533 | NUET BANK |
+| `fn` | `nuetDb` | 3534 | NUET BANK |
+| `fn` | `nuetAll` | 3535 | NUET BANK |
+| `fn` | `nuetPut` | 3536 | NUET BANK |
+| `fn` | `nuetDel` | 3537 | NUET BANK |
+| `fn` | `nuetToQ` | 3538 | NUET BANK |
+| `fn` | `loadNuetQuestions` | 3539 | NUET BANK |
+| `fn` | `photoToJpeg` | 3543 | NUET BANK |
+| `let` | `formulaTopic` | 3624 | NUET BANK |
+| `fn` | `filterCards` | 3625 | NUET BANK |
 
 ### `world/migrations` — 1
 
@@ -171,11 +191,20 @@ appears below.
 |---|---|---|---|
 | `const` | `CARD_MAP_OLD` | 6 | (before any section) |
 
-### `you/log` — 1
+### `you/log` — 3
+
+| | name | line | now in |
+|---|---|---|---|
+| `let` | `progress` | 175 | STATE |
+| `let` | `missedThisVisit` | 1056 | QUESTION LOADING & SWITCHING |
+| `fn` | `recordAnswer` | 1057 | QUESTION LOADING & SWITCHING |
+
+### `you/answer` — 2
 
 | | name | line | now in |
 |---|---|---|---|
 | `let` | `picked` | 164 | STATE |
+| `let` | `answerState` | 1022 | QUESTION LOADING & SWITCHING |
 
 ### `desk/board` — 5
 
@@ -183,11 +212,11 @@ appears below.
 |---|---|---|---|
 | `fn` | `homeCam` | 153 | STATE |
 | `let` | `objects` | 158 | STATE |
-| `fn` | `workspaceKey` | 3864 | SAVE / LOAD / PACK |
-| `fn` | `saveWorkspace` | 3867 | SAVE / LOAD / PACK |
-| `fn` | `loadWorkspace` | 3874 | SAVE / LOAD / PACK |
+| `fn` | `workspaceKey` | 3857 | SAVE / LOAD / PACK |
+| `fn` | `saveWorkspace` | 3860 | SAVE / LOAD / PACK |
+| `fn` | `loadWorkspace` | 3867 | SAVE / LOAD / PACK |
 
-### `desk/canvas` — 38
+### `desk/canvas` — 30
 
 | | name | line | now in |
 |---|---|---|---|
@@ -204,6 +233,8 @@ appears below.
 | `let` | `rightPan` | 1151 | CAMERA, PAN & SMART CLICK-THROUGH |
 | `const` | `drawsOverWindows` | 1162 | CAMERA, PAN & SMART CLICK-THROUGH |
 | `let` | `activeWin` | 1163 | CAMERA, PAN & SMART CLICK-THROUGH |
+| `let` | `winPending` | 1163 | CAMERA, PAN & SMART CLICK-THROUGH |
+| `let` | `winTipShown` | 1163 | CAMERA, PAN & SMART CLICK-THROUGH |
 | `fn` | `refreshShields` | 1164 | CAMERA, PAN & SMART CLICK-THROUGH |
 | `fn` | `setActiveWin` | 1176 | CAMERA, PAN & SMART CLICK-THROUGH |
 | `fn` | `openWindowByTap` | 1185 | CAMERA, PAN & SMART CLICK-THROUGH |
@@ -211,26 +242,16 @@ appears below.
 | `const` | `endPendingWin` | 1221 | CAMERA, PAN & SMART CLICK-THROUGH |
 | `fn` | `ctrlWheelZoom` | 1252 | CAMERA, PAN & SMART CLICK-THROUGH |
 | `fn` | `resizeCanvas` | 1289 | DRAWING ENGINE |
-| `let` | `undoOpen` | 1299 | DRAWING ENGINE |
-| `fn` | `objMap` | 1300 | DRAWING ENGINE |
-| `fn` | `closeUndo` | 1301 | DRAWING ENGINE |
-| `fn` | `pushUndo` | 1310 | DRAWING ENGINE |
-| `fn` | `noteRemote` | 1315 | DRAWING ENGINE |
-| `fn` | `applyChanges` | 1316 | DRAWING ENGINE |
-| `fn` | `undo` | 1326 | DRAWING ENGINE |
-| `fn` | `redo` | 1333 | DRAWING ENGINE |
-| `fn` | `setTool` | 1343 | DRAWING ENGINE |
-| `fn` | `renderColorPalette` | 1362 | DRAWING ENGINE |
-| `fn` | `renderColorPaletteOld` | 1363 | DRAWING ENGINE |
-| `const` | `grids` | 1378 | DRAWING ENGINE |
-| `fn` | `applyGrid` | 1379 | DRAWING ENGINE |
-| `const` | `shapesBtn` | 1386 | DRAWING ENGINE |
-| `const` | `shapesMenu` | 1387 | DRAWING ENGINE |
-| `fn` | `getBounds` | 1401 | DRAWING ENGINE |
-| `fn` | `hitTest` | 1414 | DRAWING ENGINE |
-| `fn` | `isInsideDiagram` | 1437 | DRAWING ENGINE |
+| `const` | `grids` | 1371 | DRAWING ENGINE |
+| `fn` | `applyGrid` | 1372 | DRAWING ENGINE |
+| `const` | `shapesBtn` | 1379 | DRAWING ENGINE |
+| `const` | `shapesMenu` | 1380 | DRAWING ENGINE |
+| `fn` | `getBounds` | 1394 | DRAWING ENGINE |
+| `fn` | `hitTest` | 1407 | DRAWING ENGINE |
+| `fn` | `isInsideDiagram` | 1430 | DRAWING ENGINE |
+| `fn` | `renderBoard` | 1669 | SMART SNAP |
 
-### `desk/input` — 25
+### `desk/input` — 38
 
 | | name | line | now in |
 |---|---|---|---|
@@ -242,173 +263,203 @@ appears below.
 | `let` | `spaceHeld` | 185 | STATE |
 | `let` | `laserTrail` | 191 | STATE |
 | `let` | `laserActive` | 192 | STATE |
-| `let` | `pState` | 1848 | POINTER EVENTS |
-| `const` | `touchPts` | 2522 | TOUCH / IPAD INPUT |
-| `let` | `tapGesture` | 2523 | TOUCH / IPAD INPUT |
-| `let` | `pinch` | 2524 | TOUCH / IPAD INPUT |
-| `let` | `penSeen` | 2525 | TOUCH / IPAD INPUT |
-| `let` | `lastPenUp` | 2526 | TOUCH / IPAD INPUT |
-| `const` | `UI_TARGETS` | 2527 | TOUCH / IPAD INPUT |
-| `fn` | `touchesDraw` | 2529 | TOUCH / IPAD INPUT |
-| `fn` | `setPanHint` | 2530 | TOUCH / IPAD INPUT |
-| `fn` | `startPinch` | 2536 | TOUCH / IPAD INPUT |
-| `fn` | `updatePinch` | 2540 | TOUCH / IPAD INPUT |
-| `fn` | `cancelActiveStroke` | 2549 | TOUCH / IPAD INPUT |
-| `fn` | `stageDown` | 2561 | TOUCH / IPAD INPUT |
-| `fn` | `stageMove` | 2582 | TOUCH / IPAD INPUT |
-| `fn` | `stageUp` | 2601 | TOUCH / IPAD INPUT |
-| `let` | `gestureScale` | 2636 | TOUCH / IPAD INPUT |
-| `const` | `gestureOverUi` | 2637 | TOUCH / IPAD INPUT |
+| `fn` | `setTool` | 1343 | DRAWING ENGINE |
+| `let` | `pState` | 1841 | POINTER EVENTS |
+| `const` | `touchUI` | 2308 | FIRST-USE TIPS |
+| `fn` | `capturePtr` | 2309 | FIRST-USE TIPS |
+| `fn` | `onBoardDown` | 2310 | FIRST-USE TIPS |
+| `fn` | `scheduleSnap` | 2384 | FIRST-USE TIPS |
+| `fn` | `onBoardMove` | 2404 | FIRST-USE TIPS |
+| `fn` | `onBoardUp` | 2468 | FIRST-USE TIPS |
+| `fn` | `onBoardDblClick` | 2504 | FIRST-USE TIPS |
+| `const` | `touchPts` | 2515 | TOUCH / IPAD INPUT |
+| `let` | `tapGesture` | 2516 | TOUCH / IPAD INPUT |
+| `let` | `pinch` | 2517 | TOUCH / IPAD INPUT |
+| `let` | `penSeen` | 2518 | TOUCH / IPAD INPUT |
+| `let` | `lastPenUp` | 2519 | TOUCH / IPAD INPUT |
+| `const` | `UI_TARGETS` | 2520 | TOUCH / IPAD INPUT |
+| `const` | `button` | 2520 | TOUCH / IPAD INPUT |
+| `const` | `input` | 2520 | TOUCH / IPAD INPUT |
+| `const` | `textarea` | 2520 | TOUCH / IPAD INPUT |
+| `const` | `select` | 2520 | TOUCH / IPAD INPUT |
+| `const` | `a` | 2520 | TOUCH / IPAD INPUT |
+| `fn` | `touchesDraw` | 2522 | TOUCH / IPAD INPUT |
+| `fn` | `setPanHint` | 2523 | TOUCH / IPAD INPUT |
+| `fn` | `startPinch` | 2529 | TOUCH / IPAD INPUT |
+| `fn` | `updatePinch` | 2533 | TOUCH / IPAD INPUT |
+| `fn` | `cancelActiveStroke` | 2542 | TOUCH / IPAD INPUT |
+| `fn` | `stageDown` | 2554 | TOUCH / IPAD INPUT |
+| `fn` | `stageMove` | 2575 | TOUCH / IPAD INPUT |
+| `fn` | `stageUp` | 2594 | TOUCH / IPAD INPUT |
+| `let` | `gestureScale` | 2629 | TOUCH / IPAD INPUT |
+| `const` | `gestureOverUi` | 2630 | TOUCH / IPAD INPUT |
 
-### `desk/strokes` — 1
+### `desk/strokes` — 3
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `drawMark` | 2040 | GEOMETRY MARKS |
+| `fn` | `drawPoly` | 1599 | SMART SNAP |
+| `fn` | `drawStamp` | 1822 | SMART SNAP |
+| `fn` | `drawMark` | 2033 | GEOMETRY MARKS |
 
-### `desk/undo` — 2
+### `desk/undo` — 10
 
 | | name | line | now in |
 |---|---|---|---|
 | `const` | `undoByQ` | 187 | STATE |
 | `const` | `redoByQ` | 188 | STATE |
+| `let` | `undoOpen` | 1299 | DRAWING ENGINE |
+| `fn` | `objMap` | 1300 | DRAWING ENGINE |
+| `fn` | `closeUndo` | 1301 | DRAWING ENGINE |
+| `fn` | `pushUndo` | 1310 | DRAWING ENGINE |
+| `fn` | `noteRemote` | 1315 | DRAWING ENGINE |
+| `fn` | `applyChanges` | 1316 | DRAWING ENGINE |
+| `fn` | `undo` | 1326 | DRAWING ENGINE |
+| `fn` | `redo` | 1333 | DRAWING ENGINE |
 
-### `desk/select` — 19
+### `desk/select` — 21
 
 | | name | line | now in |
 |---|---|---|---|
 | `let` | `selectedId` | 189 | STATE |
-| `var` | `multiSel` | 2065 | LASSO / MULTI-SELECT |
-| `fn` | `clearSel` | 2066 | LASSO / MULTI-SELECT |
-| `fn` | `selObjs` | 2067 | LASSO / MULTI-SELECT |
-| `fn` | `selBounds` | 2068 | LASSO / MULTI-SELECT |
-| `fn` | `cloneSel` | 2074 | LASSO / MULTI-SELECT |
-| `fn` | `moveObjFrom` | 2075 | LASSO / MULTI-SELECT |
-| `fn` | `scaleObjFrom` | 2079 | LASSO / MULTI-SELECT |
-| `fn` | `pointInPoly` | 2086 | LASSO / MULTI-SELECT |
-| `fn` | `finishLasso` | 2094 | LASSO / MULTI-SELECT |
-| `var` | `boardClip` | 2105 | LASSO / MULTI-SELECT |
-| `fn` | `newId` | 2106 | LASSO / MULTI-SELECT |
-| `fn` | `pasteObjs` | 2107 | LASSO / MULTI-SELECT |
-| `fn` | `duplicateSel` | 2116 | LASSO / MULTI-SELECT |
-| `fn` | `deleteSel` | 2117 | LASSO / MULTI-SELECT |
-| `fn` | `copySel` | 2122 | LASSO / MULTI-SELECT |
-| `fn` | `pasteClip` | 2131 | LASSO / MULTI-SELECT |
-| `var` | `selBar` | 2132 | LASSO / MULTI-SELECT |
-| `fn` | `placeSelBar` | 2136 | LASSO / MULTI-SELECT |
+| `var` | `multiSel` | 2058 | LASSO / MULTI-SELECT |
+| `fn` | `clearSel` | 2059 | LASSO / MULTI-SELECT |
+| `fn` | `selObjs` | 2060 | LASSO / MULTI-SELECT |
+| `fn` | `selBounds` | 2061 | LASSO / MULTI-SELECT |
+| `fn` | `cloneSel` | 2067 | LASSO / MULTI-SELECT |
+| `fn` | `moveObjFrom` | 2068 | LASSO / MULTI-SELECT |
+| `fn` | `scaleObjFrom` | 2072 | LASSO / MULTI-SELECT |
+| `fn` | `pointInPoly` | 2079 | LASSO / MULTI-SELECT |
+| `fn` | `finishLasso` | 2087 | LASSO / MULTI-SELECT |
+| `var` | `boardClip` | 2098 | LASSO / MULTI-SELECT |
+| `var` | `clipToken` | 2098 | LASSO / MULTI-SELECT |
+| `var` | `clipNoSys` | 2098 | LASSO / MULTI-SELECT |
+| `fn` | `newId` | 2099 | LASSO / MULTI-SELECT |
+| `fn` | `pasteObjs` | 2100 | LASSO / MULTI-SELECT |
+| `fn` | `duplicateSel` | 2109 | LASSO / MULTI-SELECT |
+| `fn` | `deleteSel` | 2110 | LASSO / MULTI-SELECT |
+| `fn` | `copySel` | 2115 | LASSO / MULTI-SELECT |
+| `fn` | `pasteClip` | 2124 | LASSO / MULTI-SELECT |
+| `var` | `selBar` | 2125 | LASSO / MULTI-SELECT |
+| `fn` | `placeSelBar` | 2129 | LASSO / MULTI-SELECT |
 
 ### `desk/snap` — 23
 
 | | name | line | now in |
 |---|---|---|---|
-| `const` | `SNAP_ANG` | 1449 | SMART SNAP |
-| `const` | `vsub` | 1450 | SMART SNAP |
-| `const` | `vlen` | 1451 | SMART SNAP |
-| `const` | `vrot` | 1452 | SMART SNAP |
-| `fn` | `angAt` | 1453 | SMART SNAP |
-| `fn` | `dirDiff` | 1454 | SMART SNAP |
-| `fn` | `axisTurn` | 1455 | SMART SNAP |
-| `fn` | `rotAll` | 1459 | SMART SNAP |
-| `fn` | `centroid` | 1460 | SMART SNAP |
-| `fn` | `resample` | 1461 | SMART SNAP |
-| `fn` | `findCorners` | 1474 | SMART SNAP |
-| `fn` | `straightRatio` | 1498 | SMART SNAP |
-| `fn` | `snapMagnets` | 1503 | SMART SNAP |
-| `fn` | `nearestMagnet` | 1516 | SMART SNAP |
-| `fn` | `stickVertices` | 1517 | SMART SNAP |
-| `fn` | `regularTriangle` | 1525 | SMART SNAP |
-| `fn` | `regularQuad` | 1557 | SMART SNAP |
-| `fn` | `makePoly` | 1598 | SMART SNAP |
-| `fn` | `polyWorld` | 1605 | SMART SNAP |
-| `fn` | `drawPoly` | 1606 | SMART SNAP |
-| `fn` | `trySnap` | 1618 | SMART SNAP |
-| `fn` | `renderBoard` | 1676 | SMART SNAP |
-| `fn` | `drawStamp` | 1829 | SMART SNAP |
+| `const` | `SNAP_ANG` | 1442 | SMART SNAP |
+| `const` | `vsub` | 1443 | SMART SNAP |
+| `const` | `vadd` | 1443 | SMART SNAP |
+| `const` | `vmul` | 1443 | SMART SNAP |
+| `const` | `vlen` | 1444 | SMART SNAP |
+| `const` | `vdist` | 1444 | SMART SNAP |
+| `const` | `vrot` | 1445 | SMART SNAP |
+| `fn` | `angAt` | 1446 | SMART SNAP |
+| `fn` | `dirDiff` | 1447 | SMART SNAP |
+| `fn` | `axisTurn` | 1448 | SMART SNAP |
+| `fn` | `rotAll` | 1452 | SMART SNAP |
+| `fn` | `centroid` | 1453 | SMART SNAP |
+| `fn` | `resample` | 1454 | SMART SNAP |
+| `fn` | `findCorners` | 1467 | SMART SNAP |
+| `fn` | `straightRatio` | 1491 | SMART SNAP |
+| `fn` | `snapMagnets` | 1496 | SMART SNAP |
+| `fn` | `nearestMagnet` | 1509 | SMART SNAP |
+| `fn` | `stickVertices` | 1510 | SMART SNAP |
+| `fn` | `regularTriangle` | 1518 | SMART SNAP |
+| `fn` | `regularQuad` | 1550 | SMART SNAP |
+| `fn` | `makePoly` | 1591 | SMART SNAP |
+| `fn` | `polyWorld` | 1598 | SMART SNAP |
+| `fn` | `trySnap` | 1611 | SMART SNAP |
 
-### `desk/text` — 39
+### `desk/text` — 44
 
 | | name | line | now in |
 |---|---|---|---|
-| `var` | `MATH_TRIGGER` | 1851 | MATH IN TEXT |
-| `var` | `MATH_WORDS` | 1852 | MATH IN TEXT |
-| `var` | `MATH_OPS` | 1853 | MATH IN TEXT |
-| `var` | `mc` | 1854 | MATH IN TEXT |
-| `var` | `mFont` | 1855 | MATH IN TEXT |
-| `fn` | `mText` | 1856 | MATH IN TEXT |
-| `fn` | `mRow` | 1860 | MATH IN TEXT |
-| `fn` | `mSup` | 1865 | MATH IN TEXT |
-| `fn` | `mFrac` | 1870 | MATH IN TEXT |
-| `fn` | `mSqrt` | 1880 | MATH IN TEXT |
-| `fn` | `mParen` | 1891 | MATH IN TEXT |
-| `fn` | `mTokens` | 1897 | MATH IN TEXT |
-| `fn` | `mAst` | 1917 | MATH IN TEXT |
-| `fn` | `mLay` | 1947 | MATH IN TEXT |
-| `fn` | `mInner` | 1955 | MATH IN TEXT |
-| `var` | `textBlockCache` | 1956 | MATH IN TEXT |
-| `fn` | `textBlock` | 1957 | MATH IN TEXT |
-| `fn` | `drawTextBlock` | 1973 | MATH IN TEXT |
-| `const` | `textBox` | 2864 | TEXT TOOL |
-| `const` | `symBar` | 2865 | TEXT TOOL |
-| `const` | `measureCtx` | 2866 | TEXT TOOL |
-| `let` | `textTargetWorld` | 2867 | TEXT TOOL |
-| `const` | `textOpen` | 2868 | TEXT TOOL |
-| `fn` | `textWidth` | 2869 | TEXT TOOL |
-| `fn` | `layoutText` | 2873 | TEXT TOOL |
-| `fn` | `keepTextVisible` | 2896 | TEXT TOOL |
-| `let` | `textLiveTimer` | 2910 | TEXT TOOL |
-| `fn` | `sendTextLive` | 2911 | TEXT TOOL |
-| `fn` | `openText` | 2920 | TEXT TOOL |
-| `fn` | `closeText` | 2939 | TEXT TOOL |
-| `fn` | `calcEval` | 2946 | TEXT TOOL |
-| `fn` | `calcFormat` | 3008 | TEXT TOOL |
-| `fn` | `calcLine` | 3016 | TEXT TOOL |
-| `fn` | `quickCalc` | 3025 | TEXT TOOL |
-| `const` | `calcHint` | 3034 | TEXT TOOL |
-| `fn` | `updateCalcHint` | 3036 | TEXT TOOL |
-| `fn` | `commitText` | 3052 | TEXT TOOL |
-| `fn` | `cancelText` | 3068 | TEXT TOOL |
-| `fn` | `insertAtCaret` | 3077 | TEXT TOOL |
+| `var` | `MATH_TRIGGER` | 1844 | MATH IN TEXT |
+| `var` | `MATH_WORDS` | 1845 | MATH IN TEXT |
+| `var` | `MATH_OPS` | 1846 | MATH IN TEXT |
+| `var` | `mc` | 1847 | MATH IN TEXT |
+| `var` | `mFont` | 1848 | MATH IN TEXT |
+| `var` | `sans` | 1848 | MATH IN TEXT |
+| `fn` | `mText` | 1849 | MATH IN TEXT |
+| `fn` | `mRow` | 1853 | MATH IN TEXT |
+| `fn` | `mSup` | 1858 | MATH IN TEXT |
+| `fn` | `mFrac` | 1863 | MATH IN TEXT |
+| `fn` | `mSqrt` | 1873 | MATH IN TEXT |
+| `fn` | `mParen` | 1884 | MATH IN TEXT |
+| `fn` | `mTokens` | 1890 | MATH IN TEXT |
+| `fn` | `mAst` | 1910 | MATH IN TEXT |
+| `fn` | `mLay` | 1940 | MATH IN TEXT |
+| `fn` | `mInner` | 1948 | MATH IN TEXT |
+| `var` | `textBlockCache` | 1949 | MATH IN TEXT |
+| `fn` | `textBlock` | 1950 | MATH IN TEXT |
+| `fn` | `drawTextBlock` | 1966 | MATH IN TEXT |
+| `const` | `textBox` | 2857 | TEXT TOOL |
+| `const` | `symBar` | 2858 | TEXT TOOL |
+| `const` | `measureCtx` | 2859 | TEXT TOOL |
+| `let` | `textTargetWorld` | 2860 | TEXT TOOL |
+| `let` | `editingObj` | 2860 | TEXT TOOL |
+| `let` | `textFont` | 2860 | TEXT TOOL |
+| `let` | `textColor` | 2860 | TEXT TOOL |
+| `const` | `textOpen` | 2861 | TEXT TOOL |
+| `fn` | `textWidth` | 2862 | TEXT TOOL |
+| `fn` | `layoutText` | 2866 | TEXT TOOL |
+| `fn` | `keepTextVisible` | 2889 | TEXT TOOL |
+| `let` | `textLiveTimer` | 2903 | TEXT TOOL |
+| `let` | `textLiveId` | 2903 | TEXT TOOL |
+| `fn` | `sendTextLive` | 2904 | TEXT TOOL |
+| `fn` | `openText` | 2913 | TEXT TOOL |
+| `fn` | `closeText` | 2932 | TEXT TOOL |
+| `fn` | `calcEval` | 2939 | TEXT TOOL |
+| `fn` | `calcFormat` | 3001 | TEXT TOOL |
+| `fn` | `calcLine` | 3009 | TEXT TOOL |
+| `fn` | `quickCalc` | 3018 | TEXT TOOL |
+| `const` | `calcHint` | 3027 | TEXT TOOL |
+| `fn` | `updateCalcHint` | 3029 | TEXT TOOL |
+| `fn` | `commitText` | 3045 | TEXT TOOL |
+| `fn` | `cancelText` | 3061 | TEXT TOOL |
+| `fn` | `insertAtCaret` | 3070 | TEXT TOOL |
 
 ### `desk/grid` — 5
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `gridGeom` | 1979 | COORDINATE GRID |
-| `fn` | `drawGrid` | 1980 | COORDINATE GRID |
-| `fn` | `gridAt` | 2005 | COORDINATE GRID |
-| `fn` | `snapToGrid` | 2012 | COORDINATE GRID |
-| `fn` | `drawGridPoint` | 2017 | COORDINATE GRID |
+| `fn` | `gridGeom` | 1972 | COORDINATE GRID |
+| `fn` | `drawGrid` | 1973 | COORDINATE GRID |
+| `fn` | `gridAt` | 1998 | COORDINATE GRID |
+| `fn` | `snapToGrid` | 2005 | COORDINATE GRID |
+| `fn` | `drawGridPoint` | 2010 | COORDINATE GRID |
 
 ### `desk/widgets` — 12
 
 | | name | line | now in |
 |---|---|---|---|
 | `let` | `boardWidgets` | 159 | STATE |
-| `fn` | `makeWidgetInteractive` | 3182 | ON-BOARD WIDGETS |
-| `fn` | `spawnFormulaOnBoard` | 3204 | ON-BOARD WIDGETS |
-| `const` | `desmosReadyCbs` | 3214 | ON-BOARD WIDGETS |
-| `fn` | `whenDesmosReady` | 3215 | ON-BOARD WIDGETS |
-| `fn` | `flushDesmosReady` | 3216 | ON-BOARD WIDGETS |
-| `fn` | `putInDesmos` | 3217 | ON-BOARD WIDGETS |
-| `fn` | `spawnDesmosOnBoard` | 3231 | ON-BOARD WIDGETS |
-| `const` | `TOPIC_NAMES` | 3241 | ON-BOARD WIDGETS |
-| `fn` | `spawnCardsOnBoard` | 3242 | ON-BOARD WIDGETS |
-| `fn` | `renderCardsWidget` | 3251 | ON-BOARD WIDGETS |
-| `fn` | `renderBoardWidget` | 3338 | ON-BOARD WIDGETS |
+| `fn` | `makeWidgetInteractive` | 3175 | ON-BOARD WIDGETS |
+| `fn` | `spawnFormulaOnBoard` | 3197 | ON-BOARD WIDGETS |
+| `const` | `desmosReadyCbs` | 3207 | ON-BOARD WIDGETS |
+| `fn` | `whenDesmosReady` | 3208 | ON-BOARD WIDGETS |
+| `fn` | `flushDesmosReady` | 3209 | ON-BOARD WIDGETS |
+| `fn` | `putInDesmos` | 3210 | ON-BOARD WIDGETS |
+| `fn` | `spawnDesmosOnBoard` | 3224 | ON-BOARD WIDGETS |
+| `const` | `TOPIC_NAMES` | 3234 | ON-BOARD WIDGETS |
+| `fn` | `spawnCardsOnBoard` | 3235 | ON-BOARD WIDGETS |
+| `fn` | `renderCardsWidget` | 3244 | ON-BOARD WIDGETS |
+| `fn` | `renderBoardWidget` | 3331 | ON-BOARD WIDGETS |
 
 ### `desk/eraser` — 2
 
 | | name | line | now in |
 |---|---|---|---|
-| `let` | `eraseHintAt` | 4242 | BOOT |
-| `fn` | `eraseHint` | 4243 | BOOT |
+| `let` | `eraseHintAt` | 4235 | BOOT |
+| `fn` | `eraseHint` | 4236 | BOOT |
 
 ### `desk/scribble` — 2
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `scribbleTargets` | 4653 | BOOT |
-| `fn` | `tryScribbleErase` | 4677 | BOOT |
+| `fn` | `scribbleTargets` | 4646 | BOOT |
+| `fn` | `tryScribbleErase` | 4670 | BOOT |
 
 ### `desk/layouts/workspace` — 4
 
@@ -419,19 +470,18 @@ appears below.
 | `fn` | `getDiagramWorldRect` | 1277 | DIAGRAM SCALE + LINKED INK |
 | `fn` | `applyDiagramScaleUI` | 1281 | DIAGRAM SCALE + LINKED INK |
 
-### `mech/M5` — 7
+### `mech/M5` — 6
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `recordAnswer` | 1057 | QUESTION LOADING & SWITCHING |
-| `let` | `replay` | 2810 | FEELINGS |
-| `const` | `replayBar` | 2811 | FEELINGS |
-| `fn` | `startReplay` | 2812 | FEELINGS |
-| `let` | `replaySpeed` | 2822 | FEELINGS |
-| `fn` | `replayTick` | 2823 | FEELINGS |
-| `fn` | `stopReplay` | 2845 | FEELINGS |
+| `let` | `replay` | 2803 | FEELINGS |
+| `const` | `replayBar` | 2804 | FEELINGS |
+| `fn` | `startReplay` | 2805 | FEELINGS |
+| `let` | `replaySpeed` | 2815 | FEELINGS |
+| `fn` | `replayTick` | 2816 | FEELINGS |
+| `fn` | `stopReplay` | 2838 | FEELINGS |
 
-### `features/room` — 129
+### `features/room` — 124
 
 | | name | line | now in |
 |---|---|---|---|
@@ -454,6 +504,7 @@ appears below.
 | `const` | `peerTexts` | 371 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `mergeRemoteObject` | 373 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `let` | `syncedObjs` | 384 | SUPABASE CLIENT & LIVE MULTIPLAYER |
+| `let` | `syncedWidgets` | 384 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `snapshotSynced` | 385 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `diffAgainst` | 389 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `applyBoardOps` | 402 | SUPABASE CLIENT & LIVE MULTIPLAYER |
@@ -464,8 +515,11 @@ appears below.
 | `const` | `dBlank` | 463 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `const` | `dLive` | 464 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `const` | `dJ` | 465 | SUPABASE CLIENT & LIVE MULTIPLAYER |
+| `const` | `whatever` | 465 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `let` | `dClock` | 466 | SUPABASE CLIENT & LIVE MULTIPLAYER |
+| `let` | `dQid` | 466 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `const` | `dMeta` | 467 | SUPABASE CLIENT & LIVE MULTIPLAYER |
+| `const` | `lid` | 467 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `const` | `dKeyOf` | 468 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `const` | `dPending` | 469 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `const` | `dNewer` | 470 | SUPABASE CLIENT & LIVE MULTIPLAYER |
@@ -474,106 +528,94 @@ appears below.
 | `fn` | `leaveRoom` | 843 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `applyRoomSnapshot` | 861 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `let` | `dbWriteTimer` | 885 | SUPABASE CLIENT & LIVE MULTIPLAYER |
+| `let` | `lastMeta` | 885 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `broadcastBoard` | 886 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `writeRoomDb` | 905 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `renderPeerCursors` | 922 | SUPABASE CLIENT & LIVE MULTIPLAYER |
-| `const` | `myName` | 2650 | FEELINGS |
-| `const` | `fxLayer` | 2651 | FEELINGS |
-| `const` | `liveFx` | 2653 | FEELINGS |
-| `const` | `fxScale` | 2654 | FEELINGS |
-| `fn` | `placeFx` | 2655 | FEELINGS |
-| `fn` | `anchorFx` | 2661 | FEELINGS |
-| `fn` | `repositionFx` | 2665 | FEELINGS |
-| `fn` | `floatEmoji` | 2667 | FEELINGS |
-| `fn` | `sendReaction` | 2679 | FEELINGS |
-| `const` | `picker` | 2685 | FEELINGS |
-| `let` | `pickerAt` | 2686 | FEELINGS |
-| `fn` | `openPicker` | 2687 | FEELINGS |
-| `const` | `closePicker` | 2694 | FEELINGS |
-| `let` | `lastPtr` | 2695 | FEELINGS |
-| `let` | `lastBoardPtr` | 2698 | FEELINGS |
-| `fn` | `clearHold` | 2714 | FEELINGS |
-| `fn` | `armHold` | 2715 | FEELINGS |
-| `fn` | `addLostPin` | 2730 | FEELINGS |
-| `fn` | `drawPin` | 2736 | FEELINGS |
-| `const` | `pinMenu` | 2751 | FEELINGS |
-| `let` | `pinMenuFor` | 2752 | FEELINGS |
-| `fn` | `openPinMenu` | 2753 | FEELINGS |
-| `let` | `streak` | 2771 | FEELINGS |
-| `const` | `confCanvas` | 2772 | FEELINGS |
-| `let` | `confParts` | 2773 | FEELINGS |
-| `fn` | `confetti` | 2774 | FEELINGS |
-| `fn` | `confStep` | 2782 | FEELINGS |
-| `fn` | `showBanner` | 2793 | FEELINGS |
-| `fn` | `celebrate` | 2799 | FEELINGS |
-| `const` | `roomBackdrop` | 3981 | ROOM MODAL |
-| `const` | `PEOPLE_COLORS` | 4098 | BOOT |
-| `const` | `people` | 4100 | BOOT |
-| `fn` | `myColor` | 4101 | BOOT |
-| `fn` | `applyMyColorVars` | 4102 | BOOT |
-| `fn` | `takenColors` | 4107 | BOOT |
-| `fn` | `hello` | 4108 | BOOT |
-| `fn` | `seePerson` | 4109 | BOOT |
-| `fn` | `renderPeople` | 4129 | BOOT |
-| `const` | `SLEEP_MS` | 4185 | BOOT |
-| `const` | `curEls` | 4186 | BOOT |
-| `const` | `isAsleep` | 4187 | BOOT |
-| `fn` | `renderPeerCursorsNew` | 4188 | BOOT |
-| `let` | `lastCurAt` | 4229 | BOOT |
-| `const` | `keepAwake` | 4230 | BOOT |
-| `const` | `isMine` | 4241 | BOOT |
-| `fn` | `recvTimer` | 4373 | BOOT |
-| `let` | `following` | 4396 | BOOT |
-| `const` | `followers` | 4397 | BOOT |
-| `let` | `lastCamSend` | 4398 | BOOT |
-| `fn` | `viewWire` | 4399 | BOOT |
-| `fn` | `applyView` | 4400 | BOOT |
-| `fn` | `sendCam` | 4408 | BOOT |
-| `fn` | `onCameraMoved` | 4416 | BOOT |
-| `fn` | `startFollow` | 4421 | BOOT |
-| `fn` | `stopFollow` | 4429 | BOOT |
-| `fn` | `goToPerson` | 4434 | BOOT |
-| `fn` | `wireTiramisuRoom` | 4446 | BOOT |
-| `fn` | `onPresenceSync` | 4454 | BOOT |
-| `fn` | `onRoomJoined` | 4464 | BOOT |
-| `fn` | `onRoomLeft` | 4465 | BOOT |
-| `const` | `EMOJI_BANK` | 4504 | BOOT |
-| `let` | `quickSlot` | 4505 | BOOT |
-| `const` | `QUICK_MAX` | 4507 | BOOT |
-| `fn` | `putQuick` | 4508 | BOOT |
-| `fn` | `renderQuickEditor` | 4514 | BOOT |
-| `fn` | `renderPickerQuick` | 4534 | BOOT |
-| `fn` | `retrack` | 4540 | BOOT |
-| `const` | `meBig` | 4565 | BOOT |
-| `fn` | `paintMeBig` | 4566 | BOOT |
-| `const` | `STK_MAX` | 4696 | TELEGRAM STICKERS |
-| `fn` | `stickerFn` | 4697 | TELEGRAM STICKERS |
-| `const` | `stkUrl` | 4701 | TELEGRAM STICKERS |
-| `const` | `isSafari` | 4702 | TELEGRAM STICKERS |
-| `let` | `lottieP` | 4703 | TELEGRAM STICKERS |
-| `fn` | `loadLottie` | 4704 | TELEGRAM STICKERS |
-| `const` | `lottieData` | 4709 | TELEGRAM STICKERS |
-| `fn` | `getLottie` | 4710 | TELEGRAM STICKERS |
-| `fn` | `stickerThumb` | 4712 | TELEGRAM STICKERS |
-| `fn` | `stickerFull` | 4719 | TELEGRAM STICKERS |
-| `fn` | `floatSticker` | 4730 | TELEGRAM STICKERS |
-| `fn` | `sendSticker` | 4739 | TELEGRAM STICKERS |
-| `fn` | `renderPickerStickers` | 4744 | TELEGRAM STICKERS |
-| `let` | `stkPack` | 4752 | TELEGRAM STICKERS |
-| `const` | `stkStatus` | 4753 | TELEGRAM STICKERS |
-| `const` | `hasStk` | 4754 | TELEGRAM STICKERS |
-| `fn` | `renderStickerSettings` | 4755 | TELEGRAM STICKERS |
-| `fn` | `loadPack` | 4782 | TELEGRAM STICKERS |
+| `const` | `myName` | 2643 | FEELINGS |
+| `const` | `fxLayer` | 2644 | FEELINGS |
+| `const` | `fxScale` | 2647 | FEELINGS |
+| `fn` | `anchorFx` | 2654 | FEELINGS |
+| `fn` | `floatEmoji` | 2660 | FEELINGS |
+| `fn` | `sendReaction` | 2672 | FEELINGS |
+| `let` | `pickerAt` | 2679 | FEELINGS |
+| `let` | `holdTimer` | 2679 | FEELINGS |
+| `let` | `holdStart` | 2679 | FEELINGS |
+| `const` | `closePicker` | 2687 | FEELINGS |
+| `let` | `lastPtr` | 2688 | FEELINGS |
+| `let` | `lastBoardPtr` | 2691 | FEELINGS |
+| `fn` | `clearHold` | 2707 | FEELINGS |
+| `fn` | `addLostPin` | 2723 | FEELINGS |
+| `fn` | `drawPin` | 2729 | FEELINGS |
+| `const` | `pinMenu` | 2744 | FEELINGS |
+| `let` | `pinMenuFor` | 2745 | FEELINGS |
+| `fn` | `openPinMenu` | 2746 | FEELINGS |
+| `const` | `confCanvas` | 2765 | FEELINGS |
+| `const` | `confCtx` | 2765 | FEELINGS |
+| `let` | `confParts` | 2766 | FEELINGS |
+| `let` | `confRaf` | 2766 | FEELINGS |
+| `const` | `roomBackdrop` | 3974 | ROOM MODAL |
+| `const` | `PEOPLE_COLORS` | 4091 | BOOT |
+| `const` | `people` | 4093 | BOOT |
+| `fn` | `myColor` | 4094 | BOOT |
+| `fn` | `applyMyColorVars` | 4095 | BOOT |
+| `fn` | `takenColors` | 4100 | BOOT |
+| `fn` | `hello` | 4101 | BOOT |
+| `fn` | `seePerson` | 4102 | BOOT |
+| `fn` | `renderPeople` | 4122 | BOOT |
+| `const` | `SLEEP_MS` | 4178 | BOOT |
+| `const` | `curEls` | 4179 | BOOT |
+| `const` | `isAsleep` | 4180 | BOOT |
+| `fn` | `renderPeerCursorsNew` | 4181 | BOOT |
+| `let` | `lastCurAt` | 4222 | BOOT |
+| `let` | `lastCurWire` | 4222 | BOOT |
+| `const` | `keepAwake` | 4223 | BOOT |
+| `const` | `isMine` | 4234 | BOOT |
+| `fn` | `recvTimer` | 4366 | BOOT |
+| `let` | `following` | 4389 | BOOT |
+| `const` | `followers` | 4390 | BOOT |
+| `let` | `lastCamSend` | 4391 | BOOT |
+| `let` | `camSendTimer` | 4391 | BOOT |
+| `let` | `applyingRemoteCam` | 4391 | BOOT |
+| `fn` | `viewWire` | 4392 | BOOT |
+| `fn` | `applyView` | 4393 | BOOT |
+| `fn` | `sendCam` | 4401 | BOOT |
+| `fn` | `onCameraMoved` | 4409 | BOOT |
+| `fn` | `startFollow` | 4414 | BOOT |
+| `fn` | `stopFollow` | 4422 | BOOT |
+| `fn` | `goToPerson` | 4427 | BOOT |
+| `fn` | `wireTiramisuRoom` | 4439 | BOOT |
+| `fn` | `onPresenceSync` | 4447 | BOOT |
+| `fn` | `onRoomJoined` | 4457 | BOOT |
+| `fn` | `onRoomLeft` | 4458 | BOOT |
+| `fn` | `retrack` | 4533 | BOOT |
+| `const` | `meBig` | 4558 | BOOT |
+| `fn` | `paintMeBig` | 4559 | BOOT |
+| `const` | `STK_MAX` | 4689 | TELEGRAM STICKERS |
+| `fn` | `stickerFn` | 4690 | TELEGRAM STICKERS |
+| `const` | `stkUrl` | 4694 | TELEGRAM STICKERS |
+| `const` | `isSafari` | 4695 | TELEGRAM STICKERS |
+| `let` | `lottieP` | 4696 | TELEGRAM STICKERS |
+| `fn` | `loadLottie` | 4697 | TELEGRAM STICKERS |
+| `const` | `lottieData` | 4702 | TELEGRAM STICKERS |
+| `fn` | `getLottie` | 4703 | TELEGRAM STICKERS |
+| `fn` | `stickerThumb` | 4705 | TELEGRAM STICKERS |
+| `fn` | `stickerFull` | 4712 | TELEGRAM STICKERS |
+| `fn` | `floatSticker` | 4723 | TELEGRAM STICKERS |
+| `fn` | `sendSticker` | 4732 | TELEGRAM STICKERS |
+| `fn` | `renderPickerStickers` | 4737 | TELEGRAM STICKERS |
+| `let` | `stkPack` | 4745 | TELEGRAM STICKERS |
+| `const` | `stkStatus` | 4746 | TELEGRAM STICKERS |
+| `const` | `hasStk` | 4747 | TELEGRAM STICKERS |
+| `fn` | `renderStickerSettings` | 4748 | TELEGRAM STICKERS |
+| `fn` | `loadPack` | 4775 | TELEGRAM STICKERS |
 
-### `features/desmos` — 24
+### `features/desmos` — 19
 
 | | name | line | now in |
 |---|---|---|---|
-| `let` | `desmosPhotos` | 160 | STATE |
 | `let` | `desmosCalc` | 161 | STATE |
 | `let` | `savedDesmosState` | 162 | STATE |
-| `let` | `soloMode` | 176 | STATE |
-| `let` | `soloRevealed` | 177 | STATE |
 | `fn` | `shareableDesmos` | 441 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `canon` | 448 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `dEnsureQ` | 471 | SUPABASE CLIENT & LIVE MULTIPLAYER |
@@ -588,139 +630,185 @@ appears below.
 | `fn` | `onDesmosSelectionChange` | 578 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `dMergeIntoSaved` | 593 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `onLocalDesmosChange` | 608 | SUPABASE CLIENT & LIVE MULTIPLAYER |
-| `fn` | `formatDesmosLatex` | 3103 | DESMOS COMPOSITE SNAPSHOT |
-| `fn` | `buildDesmosComposite` | 3133 | DESMOS COMPOSITE SNAPSHOT |
-| `fn` | `snapshotDesmosComposite` | 3175 | DESMOS COMPOSITE SNAPSHOT |
-| `fn` | `renderPhotos` | 3743 | PHOTOS + SOLO MODE |
-| `fn` | `handlePastedFile` | 3772 | PHOTOS + SOLO MODE |
+| `fn` | `formatDesmosLatex` | 3096 | DESMOS COMPOSITE SNAPSHOT |
+| `fn` | `buildDesmosComposite` | 3126 | DESMOS COMPOSITE SNAPSHOT |
+| `fn` | `snapshotDesmosComposite` | 3168 | DESMOS COMPOSITE SNAPSHOT |
+
+### `features/photos` — 6
+
+| | name | line | now in |
+|---|---|---|---|
+| `let` | `desmosPhotos` | 160 | STATE |
+| `let` | `soloMode` | 176 | STATE |
+| `let` | `soloRevealed` | 177 | STATE |
+| `fn` | `pinImageToBoard` | 3722 | NUET BANK |
+| `fn` | `renderPhotos` | 3736 | PHOTOS + SOLO MODE |
+| `fn` | `handlePastedFile` | 3765 | PHOTOS + SOLO MODE |
+
+### `features/ingest` — 6
+
+| | name | line | now in |
+|---|---|---|---|
+| `const` | `nuetUI` | 3548 | NUET BANK |
+| `fn` | `nuetRender` | 3549 | NUET BANK |
+| `fn` | `nuetAnswer` | 3556 | NUET BANK |
+| `fn` | `nuetFinish` | 3565 | NUET BANK |
+| `fn` | `nuetAddFiles` | 3573 | NUET BANK |
+| `const` | `nm` | 3595 | NUET BANK |
 
 ### `features/export` — 1
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `wrapText` | 3848 | EXPORT PNG |
+| `fn` | `wrapText` | 3841 | EXPORT PNG |
 
-### `ui/shell` — 42
+### `ui/shell` — 32
 
 | | name | line | now in |
 |---|---|---|---|
 | `let` | `zenOn` | 178 | STATE |
-| `fn` | `keyName` | 2181 | SHORTCUT SHEET |
-| `const` | `SV` | 2182 | SHORTCUT SHEET |
-| `const` | `GI` | 2183 | SHORTCUT SHEET |
-| `const` | `GESTURE_PIC` | 2194 | SHORTCUT SHEET |
-| `let` | `keysHelpHeldAt` | 2202 | SHORTCUT SHEET |
-| `fn` | `keysHelpDown` | 2203 | SHORTCUT SHEET |
-| `fn` | `keysHelpUp` | 2208 | SHORTCUT SHEET |
-| `fn` | `openKeysHelp` | 2213 | SHORTCUT SHEET |
-| `fn` | `paintKeyHints` | 2253 | SHORTCUT SHEET |
-| `const` | `TIPS` | 2260 | FIRST-USE TIPS |
-| `const` | `TIP_KEY` | 2280 | FIRST-USE TIPS |
-| `let` | `tipSeen` | 2281 | FIRST-USE TIPS |
-| `let` | `tipTimer` | 2282 | FIRST-USE TIPS |
-| `const` | `saveTips` | 2283 | FIRST-USE TIPS |
-| `fn` | `hideTip` | 2284 | FIRST-USE TIPS |
-| `fn` | `maybeTip` | 2285 | FIRST-USE TIPS |
-| `const` | `touchUI` | 2315 | FIRST-USE TIPS |
-| `fn` | `capturePtr` | 2316 | FIRST-USE TIPS |
-| `fn` | `onBoardDown` | 2317 | FIRST-USE TIPS |
-| `fn` | `scheduleSnap` | 2391 | FIRST-USE TIPS |
-| `fn` | `onBoardMove` | 2411 | FIRST-USE TIPS |
-| `fn` | `onBoardUp` | 2475 | FIRST-USE TIPS |
-| `fn` | `onBoardDblClick` | 2511 | FIRST-USE TIPS |
-| `const` | `sideDrawer` | 3486 | DRAWER |
-| `const` | `views` | 3487 | DRAWER |
-| `const` | `subBtns` | 3488 | DRAWER |
-| `let` | `activeDrawerTab` | 3489 | DRAWER |
-| `fn` | `openDrawerTab` | 3491 | DRAWER |
-| `fn` | `closeDrawer` | 3499 | DRAWER |
-| `let` | `filterTopic` | 3510 | DRAWER |
-| `fn` | `statusOk` | 3512 | DRAWER |
-| `fn` | `inCollection` | 3519 | DRAWER |
-| `fn` | `collectionIdx` | 3524 | DRAWER |
-| `fn` | `updateNavText` | 3525 | DRAWER |
-| `fn` | `stepCollection` | 3531 | DRAWER |
-| `fn` | `toggleZen` | 3855 | ZEN MODE |
-| `fn` | `placeMenu` | 4141 | BOOT |
-| `const` | `moreMenu` | 4149 | BOOT |
-| `fn` | `closeMenus` | 4152 | BOOT |
-| `fn` | `openPersonMenu` | 4161 | BOOT |
-| `fn` | `confirmBox` | 4264 | BOOT |
+| `fn` | `paintAnswer` | 1024 | QUESTION LOADING & SWITCHING |
+| `fn` | `keyName` | 2174 | SHORTCUT SHEET |
+| `const` | `SV` | 2175 | SHORTCUT SHEET |
+| `const` | `GI` | 2176 | SHORTCUT SHEET |
+| `const` | `GESTURE_PIC` | 2187 | SHORTCUT SHEET |
+| `let` | `keysHelpHeldAt` | 2195 | SHORTCUT SHEET |
+| `fn` | `keysHelpDown` | 2196 | SHORTCUT SHEET |
+| `fn` | `keysHelpUp` | 2201 | SHORTCUT SHEET |
+| `fn` | `openKeysHelp` | 2206 | SHORTCUT SHEET |
+| `fn` | `paintKeyHints` | 2246 | SHORTCUT SHEET |
+| `const` | `TIPS` | 2253 | FIRST-USE TIPS |
+| `const` | `TIP_KEY` | 2273 | FIRST-USE TIPS |
+| `let` | `tipSeen` | 2274 | FIRST-USE TIPS |
+| `let` | `tipTimer` | 2275 | FIRST-USE TIPS |
+| `let` | `tipShown` | 2275 | FIRST-USE TIPS |
+| `const` | `saveTips` | 2276 | FIRST-USE TIPS |
+| `fn` | `hideTip` | 2277 | FIRST-USE TIPS |
+| `fn` | `maybeTip` | 2278 | FIRST-USE TIPS |
+| `const` | `sideDrawer` | 3479 | DRAWER |
+| `const` | `views` | 3480 | DRAWER |
+| `const` | `subBtns` | 3481 | DRAWER |
+| `let` | `activeDrawerTab` | 3482 | DRAWER |
+| `fn` | `openDrawerTab` | 3484 | DRAWER |
+| `fn` | `closeDrawer` | 3492 | DRAWER |
+| `fn` | `renderFormulas` | 3637 | NUET BANK |
+| `fn` | `toggleZen` | 3848 | ZEN MODE |
+| `fn` | `placeMenu` | 4134 | BOOT |
+| `const` | `moreMenu` | 4142 | BOOT |
+| `fn` | `closeMenus` | 4145 | BOOT |
+| `fn` | `openPersonMenu` | 4154 | BOOT |
+| `fn` | `confirmBox` | 4257 | BOOT |
 
-### `ui/picker` — 8
+### `ui/picker` — 18
 
 | | name | line | now in |
 |---|---|---|---|
-| `const` | `pickerBd` | 4289 | BOOT |
-| `const` | `TOPICS` | 4290 | BOOT |
-| `const` | `numOf` | 4291 | BOOT |
-| `fn` | `segButtons` | 4292 | BOOT |
-| `fn` | `renderPicker` | 4296 | BOOT |
-| `fn` | `afterFilter` | 4317 | BOOT |
-| `fn` | `openQPicker` | 4318 | BOOT |
-| `fn` | `closeQPicker` | 4319 | BOOT |
+| `let` | `filterTopic` | 3503 | DRAWER |
+| `let` | `filterDiff` | 3503 | DRAWER |
+| `let` | `filterStatus` | 3503 | DRAWER |
+| `fn` | `statusOk` | 3505 | DRAWER |
+| `fn` | `inCollection` | 3512 | DRAWER |
+| `fn` | `collectionIdx` | 3517 | DRAWER |
+| `fn` | `updateNavText` | 3518 | DRAWER |
+| `fn` | `stepCollection` | 3524 | DRAWER |
+| `fn` | `initTopicDropdown` | 3599 | NUET BANK |
+| `fn` | `renderQuestionBrowser` | 3611 | NUET BANK |
+| `const` | `pickerBd` | 4282 | BOOT |
+| `const` | `TOPICS` | 4283 | BOOT |
+| `const` | `numOf` | 4284 | BOOT |
+| `fn` | `segButtons` | 4285 | BOOT |
+| `fn` | `renderPicker` | 4289 | BOOT |
+| `fn` | `afterFilter` | 4310 | BOOT |
+| `fn` | `openQPicker` | 4311 | BOOT |
+| `fn` | `closeQPicker` | 4312 | BOOT |
 
-### `ui/palette` — 2
+### `ui/palette` — 3
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `renderColorPaletteNew` | 4251 | BOOT |
-| `fn` | `updateTray` | 4280 | BOOT |
+| `fn` | `renderColorPalette` | 1362 | DRAWING ENGINE |
+| `fn` | `renderColorPaletteNew` | 4244 | BOOT |
+| `fn` | `updateTray` | 4273 | BOOT |
 
-### `ui/timer` — 9
+### `ui/reactions` — 9
 
 | | name | line | now in |
 |---|---|---|---|
-| `let` | `timer` | 4334 | BOOT |
-| `let` | `tpMinutes` | 4335 | BOOT |
-| `const` | `fmt` | 4336 | BOOT |
-| `fn` | `timerLeft` | 4337 | BOOT |
-| `fn` | `paintTimer` | 4338 | BOOT |
-| `fn` | `beep` | 4351 | BOOT |
-| `fn` | `runTimerLoop` | 4360 | BOOT |
-| `fn` | `setTimer` | 4368 | BOOT |
-| `const` | `timerWire` | 4372 | BOOT |
+| `const` | `picker` | 2678 | FEELINGS |
+| `fn` | `openPicker` | 2680 | FEELINGS |
+| `fn` | `armHold` | 2708 | FEELINGS |
+| `const` | `EMOJI_BANK` | 4497 | BOOT |
+| `let` | `quickSlot` | 4498 | BOOT |
+| `const` | `QUICK_MAX` | 4500 | BOOT |
+| `fn` | `putQuick` | 4501 | BOOT |
+| `fn` | `renderQuickEditor` | 4507 | BOOT |
+| `fn` | `renderPickerQuick` | 4527 | BOOT |
+
+### `ui/timer` — 10
+
+| | name | line | now in |
+|---|---|---|---|
+| `let` | `timer` | 4327 | BOOT |
+| `let` | `tpMinutes` | 4328 | BOOT |
+| `let` | `timerTick` | 4328 | BOOT |
+| `const` | `fmt` | 4329 | BOOT |
+| `fn` | `timerLeft` | 4330 | BOOT |
+| `fn` | `paintTimer` | 4331 | BOOT |
+| `fn` | `beep` | 4344 | BOOT |
+| `fn` | `runTimerLoop` | 4353 | BOOT |
+| `fn` | `setTimer` | 4361 | BOOT |
+| `const` | `timerWire` | 4365 | BOOT |
 
 ### `ui/cursors` — 4
 
 | | name | line | now in |
 |---|---|---|---|
-| `const` | `CURSOR_STYLES` | 4600 | BOOT |
-| `fn` | `cursorSvg` | 4601 | BOOT |
-| `fn` | `myCursorStyle` | 4642 | BOOT |
-| `fn` | `renderCursorPicker` | 4643 | BOOT |
+| `const` | `CURSOR_STYLES` | 4593 | BOOT |
+| `fn` | `cursorSvg` | 4594 | BOOT |
+| `fn` | `myCursorStyle` | 4635 | BOOT |
+| `fn` | `renderCursorPicker` | 4636 | BOOT |
 
 ### `ui/settings` — 10
 
 | | name | line | now in |
 |---|---|---|---|
-| `const` | `settingsBackdrop` | 3913 | SETTINGS MODAL |
-| `let` | `listeningKeybind` | 3914 | SETTINGS MODAL |
-| `const` | `KEY_LABELS` | 3916 | SETTINGS MODAL |
-| `fn` | `populateSettingsUI` | 3917 | SETTINGS MODAL |
-| `const` | `TAB_TITLES` | 4469 | BOOT |
-| `fn` | `showSettingsTab` | 4470 | BOOT |
-| `fn` | `openSettings` | 4476 | BOOT |
-| `fn` | `renderMyColorSwatches` | 4478 | BOOT |
-| `fn` | `renderExtraInks` | 4492 | BOOT |
-| `fn` | `populateTiramisuSettings` | 4541 | BOOT |
+| `const` | `settingsBackdrop` | 3906 | SETTINGS MODAL |
+| `let` | `listeningKeybind` | 3907 | SETTINGS MODAL |
+| `const` | `KEY_LABELS` | 3909 | SETTINGS MODAL |
+| `fn` | `populateSettingsUI` | 3910 | SETTINGS MODAL |
+| `const` | `TAB_TITLES` | 4462 | BOOT |
+| `fn` | `showSettingsTab` | 4463 | BOOT |
+| `fn` | `openSettings` | 4469 | BOOT |
+| `fn` | `renderMyColorSwatches` | 4471 | BOOT |
+| `fn` | `renderExtraInks` | 4485 | BOOT |
+| `fn` | `populateTiramisuSettings` | 4534 | BOOT |
 
-### `ui/feel` — 14
+### `ui/feel` — 24
 
 | | name | line | now in |
 |---|---|---|---|
-| `let` | `shakeUntil` | 4563 | BOOT |
-| `const` | `shakeTrail` | 4564 | BOOT |
-| `const` | `calmMotion` | 4805 | FEEL |
-| `fn` | `playAnim` | 4806 | FEEL |
-| `let` | `lastAnswerLook` | 4814 | FEEL |
-| `fn` | `animateAnswer` | 4815 | FEEL |
-| `let` | `inkSeen` | 4826 | FEEL |
-| `fn` | `sampleObject` | 4827 | FEEL |
-| `fn` | `crumble` | 4847 | FEEL |
-| `fn` | `watchInk` | 4863 | FEEL |
-| `let` | `lastCardQ` | 4874 | FEEL |
-| `fn` | `animateCard` | 4875 | FEEL |
-| `const` | `avSeen` | 4882 | FEEL |
-| `fn` | `popNewAvatars` | 4883 | FEEL |
+| `const` | `liveFx` | 2646 | FEELINGS |
+| `fn` | `placeFx` | 2648 | FEELINGS |
+| `fn` | `repositionFx` | 2658 | FEELINGS |
+| `let` | `streak` | 2764 | FEELINGS |
+| `fn` | `confetti` | 2767 | FEELINGS |
+| `fn` | `confStep` | 2775 | FEELINGS |
+| `fn` | `showBanner` | 2786 | FEELINGS |
+| `fn` | `celebrate` | 2792 | FEELINGS |
+| `let` | `shakeUntil` | 4556 | BOOT |
+| `const` | `shakeTrail` | 4557 | BOOT |
+| `const` | `calmMotion` | 4798 | FEEL |
+| `fn` | `playAnim` | 4799 | FEEL |
+| `let` | `lastAnswerLook` | 4807 | FEEL |
+| `fn` | `animateAnswer` | 4808 | FEEL |
+| `let` | `inkSeen` | 4819 | FEEL |
+| `let` | `inkSeenQ` | 4819 | FEEL |
+| `fn` | `sampleObject` | 4820 | FEEL |
+| `fn` | `crumble` | 4840 | FEEL |
+| `fn` | `watchInk` | 4856 | FEEL |
+| `let` | `lastCardQ` | 4867 | FEEL |
+| `let` | `cardArrivedAt` | 4867 | FEEL |
+| `fn` | `animateCard` | 4868 | FEEL |
+| `const` | `avSeen` | 4875 | FEEL |
+| `fn` | `popNewAvatars` | 4876 | FEEL |
 
