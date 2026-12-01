@@ -9,7 +9,9 @@
  *   1. every ES module under src/ parses and its imports resolve
  *   2. no bare import specifiers anywhere (rule 1: no CDN, no node_modules)
  *   3. every classic script parses
- *   4. the contracts accept what they should and reject what they should not
+ *   4. the contracts accept what they should and reject what they should not,
+ *      the legacy board keys still come out of a surface, and undo leaves a
+ *      peer's strokes alone
  *   5. no duplicate question ids across the banks, and the hand-written NUET
  *      section <select> still matches world/nuet.js
  *   6. tools/check_cards.js passes
@@ -177,6 +179,69 @@ expect('keepObjects drops what fails and keeps the order',
   board.objects === live && live.map((o) => o.id).join('') === 'ac');
 board.setObjects(null);
 expect('setObjects with nothing empties the board', board.objects === live && live.length === 0);
+
+// where a surface is kept: the keys are legacy, and boards drawn before rooms
+// existed must still open
+expect('a card in the local room keeps its legacy key',
+  board.storageKey({ kind: 'card', id: 'q1', room: 'LOCAL' }) === 'room_LOCAL_q_q1');
+expect('no room is the local room',
+  board.storageKey({ kind: 'card', id: 'q1' }) === 'room_LOCAL_q_q1');
+expect('a card in a room is that room’s board',
+  board.storageKey({ kind: 'card', id: 'q1', room: 'WXYZ' }) === 'room_WXYZ_q_q1');
+expect('a local card falls back to the pre-room key',
+  board.storageKeys({ kind: 'card', id: 'q1', room: 'LOCAL' }).join(' ') === 'room_LOCAL_q_q1 q_q1');
+expect('a room board has no older key to fall back to',
+  board.storageKeys({ kind: 'card', id: 'q1', room: 'WXYZ' }).length === 1);
+expect('nothing open is not a key', board.storageKey({ kind: 'card', id: null }) === null
+  && board.storageKeys({ kind: 'card', id: null }).length === 0);
+expect('a kind the store does not keep yet is not a key',
+  board.storageKey({ kind: 'page_norm', id: 'src:a', page: 3 }) === null);
+
+// open() asked through a function follows what is open
+let openQ = 'q1';
+board.open(() => ({ kind: 'card', id: openQ, room: 'LOCAL' }));
+expect('the board reads the open surface every time it needs it',
+  board.storageKey() === 'room_LOCAL_q_q1'
+  && (openQ = 'q2', board.storageKey() === 'room_LOCAL_q_q2'));
+
+// undo: his act comes back, a peer's does not go away (situation 9)
+board.bindUndo({});
+board.setObjects([{ id: 'mine', v: 1 }, { id: 'theirs', v: 1 }]);
+board.pushUndo();
+board.objects[0].v = 2;
+board.objects[1].v = 99;          // a peer changed this one while his act was open
+board.noteRemote('theirs');
+board.closeUndo();
+board.undo();
+expect('undo puts his own change back',
+  board.objects.find((o) => o.id === 'mine').v === 1);
+expect('undo leaves a peer’s change alone',
+  board.objects.find((o) => o.id === 'theirs').v === 99);
+board.redo();
+expect('redo does it again', board.objects.find((o) => o.id === 'mine').v === 2);
+
+// a cancelled act leaves nothing behind: the next undo reaches past it to the
+// act before, instead of undoing the one that never happened
+board.pushUndo();
+board.objects[0].v = 3;
+board.dropUndo();
+board.closeUndo();
+board.undo();
+expect('an act that was cancelled is not on the stack',
+  board.objects.find((o) => o.id === 'mine').v === 1);
+
+// the stacks are per thing, not per room: switching rooms keeps them
+board.setObjects([{ id: 'mine', v: 1 }]);
+board.pushUndo();
+board.objects[0].v = 5;
+board.closeUndo();
+openQ = 'q3';
+board.undo();
+expect('another question has its own stack', board.objects[0].v === 5);
+openQ = 'q2';
+board.undo();
+expect('the stack is still there for the question it belongs to', board.objects[0].v === 1);
+board.setObjects([]);
 
 expect('the profiles pass their own checks', profiles.validate().ok);
 expect('NUET is 60 questions', profiles.totalQuestions(profiles.NUET) === 60);

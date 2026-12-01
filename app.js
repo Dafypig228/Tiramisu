@@ -1,7 +1,9 @@
-import { idbGet, idbSet } from './src/core/db.js';
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
 import { initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
-import { keepObjects, objects, setObjects } from './src/desk/board.js';
+import {
+  bindExtras, bindUndo, closeUndo, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
+  open as openBoard, pushUndo, redo, saveWorkspace, setObjects, undo,
+} from './src/desk/board.js';
 import { polyWorld, trySnap, vadd, vdist, vmul, vsub } from './src/desk/snap.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/world/nuet.js';
@@ -65,8 +67,6 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   let snapOn = true;
   let spaceHeld = false;
 
-  const undoByQ = {};
-  const redoByQ = {};
   let selectedId = null;
 
   let laserTrail = [];
@@ -1174,49 +1174,9 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   }
   window.addEventListener('resize', resizeCanvas);
 
-  // Undo only reverts what *I* changed: each entry keeps the "before" of just the objects my action changed,
-  // so undoing never removes a friend's strokes.
-  let undoOpen = null; // { qid, before: Map(id -> json), remote: Set(ids others changed meanwhile) }
-  function objMap() { return new Map(objects.filter(o => o && o.id).map(o => [o.id, JSON.stringify(o)])); }
-  function closeUndo() {
-    const e = undoOpen; if (!e) return; undoOpen = null;
-    const now = objMap(), ids = new Set([...e.before.keys(), ...now.keys()]), changes = [];
-    ids.forEach(id => { if (!e.remote.has(id) && e.before.get(id) !== now.get(id)) changes.push([id, e.before.has(id) ? e.before.get(id) : null]); });
-    if (!changes.length) return;
-    const u = undoByQ[e.qid] || (undoByQ[e.qid] = []);
-    u.push(changes); if (u.length > 80) u.shift();
-    redoByQ[e.qid] = [];
-  }
-  function pushUndo() {
-    closeUndo();
-    const e = undoOpen = { qid: currentQ().id, before: objMap(), remote: new Set() };
-    setTimeout(() => { if (undoOpen === e && !pState) closeUndo(); }, 0);
-  }
-  function noteRemote(id) { if (undoOpen && id) undoOpen.remote.add(id); }
-  function applyChanges(changes) {
-    const inv = [];
-    changes.forEach(([id, json]) => {
-      const i = objects.findIndex(o => o.id === id);
-      inv.push([id, i >= 0 ? JSON.stringify(objects[i]) : null]);
-      if (json === null) { if (i >= 0) objects.splice(i, 1); }
-      else { const o = JSON.parse(json); if (i >= 0) objects[i] = o; else objects.push(o); }
-    });
-    return inv;
-  }
-  function undo() {
-    closeUndo();
-    const id = currentQ().id, u = undoByQ[id];
-    if (!u || !u.length) return;
-    (redoByQ[id] || (redoByQ[id] = [])).push(applyChanges(u.pop()));
-    clearSel(); renderBoard(); saveWorkspace(); broadcastBoard();
-  }
-  function redo() {
-    closeUndo();
-    const id = currentQ().id, r = redoByQ[id];
-    if (!r || !r.length) return;
-    (undoByQ[id] || (undoByQ[id] = [])).push(applyChanges(r.pop()));
-    clearSel(); renderBoard(); saveWorkspace(); broadcastBoard();
-  }
+  // Undo, the undo stacks and what they are keyed by are desk/board.js now.
+  // What stays here is what the screen does once one has been applied, which
+  // is handed to bindUndo() down in SAVE / LOAD / PACK.
   document.getElementById('undoBtn').onclick = undo;
   document.getElementById('redoBtn').onclick = redo;
 
@@ -2210,7 +2170,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       const dead = pState.obj;
       keepObjects(o => o !== dead && o.id !== dead.id);
       if (window.__tiramisuFeel) inkSeen.delete(dead.id);
-      undoOpen = null;
+      dropUndo();
       if (roomChannel) broadcastBoard(); // peers may have received part of it
     }
     pState = null; laserActive = false; renderBoard();
@@ -3509,23 +3469,21 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   document.getElementById('exitZenBtn').onclick = toggleZen;
 
   /* ==================== SAVE / LOAD / PACK ==================== */
-  function workspaceKey(qId) {
-    return `room_${activeRoom || 'LOCAL'}_q_${qId}`;
-  }
-  async function saveWorkspace() {
-    if (!QUESTIONS.length || currentQ().id === 'empty') return;
-    await idbSet(workspaceKey(currentQ().id), {
-      objects, diagramScale, desmosPhotos, boardWidgets, customDiagramImg,
-      savedDesmosState: desmosCalc ? desmosCalc.getState() : savedDesmosState
-    });
-  }
-  async function loadWorkspace() {
-    let d = await idbGet(workspaceKey(currentQ().id));
-    if (!d && activeRoom === 'LOCAL') {
-      d = await idbGet('q_' + currentQ().id); // keep any legacy local drawings
-    }
-    if (d) {
-      setObjects(d.objects || []); desmosPhotos = d.desmosPhotos || []; savedDesmosState = d.savedDesmosState || null;
+  // The store is desk/board.js. It keeps ink and knows nothing about Desmos,
+  // photos, widgets or the figure, so this is where those are handed over.
+  openBoard(() => ({
+    kind: 'card',
+    // null while the bank is still loading: nothing to save, nothing to read.
+    id: (!QUESTIONS.length || currentQ().id === 'empty') ? null : currentQ().id,
+    room: activeRoom,
+  }));
+  bindExtras({
+    collect: () => ({
+      diagramScale, desmosPhotos, boardWidgets, customDiagramImg,
+      savedDesmosState: desmosCalc ? desmosCalc.getState() : savedDesmosState,
+    }),
+    apply: (d) => {
+      desmosPhotos = d.desmosPhotos || []; savedDesmosState = d.savedDesmosState || null;
       diagramScale = d.diagramScale || 1; boardWidgets = d.boardWidgets || [];
       boardWidgets.forEach(wd => { if (wd.kind === 'desmos') spawnDesmosOnBoard(wd); else renderBoardWidget(wd); });
       if (d.customDiagramImg) {
@@ -3534,8 +3492,12 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
         document.getElementById('diagramBox').innerHTML = `<img style="max-width:460px;max-height:260px;display:block;" />`;
         showAsset(document.getElementById('diagramBox').querySelector('img'), customDiagramImg);
       }
-    }
-  }
+    },
+  });
+  bindUndo({
+    isDrawing: () => !!pState,
+    afterChange: () => { clearSel(); renderBoard(); saveWorkspace(); broadcastBoard(); },
+  });
 
   document.getElementById('exportBtn').onclick = () => {
     const pack = { v: 3, questionId: currentQ().id, objects, diagramScale, desmosPhotos, boardWidgets, savedDesmosState: desmosCalc ? desmosCalc.getState() : savedDesmosState };

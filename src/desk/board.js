@@ -13,6 +13,20 @@
  * will. Nothing in this file runs on import.
  */
 
+/**
+ * @typedef {Object} Surface
+ *   What the board is open on. `kind` says which of SURFACES it is and `id`
+ *   says which one — a question id, a source id, a topic id. Everything else a
+ *   kind needs sits beside them (`page` for a PDF page, `room` for whose board
+ *   it is, `pass` once ink is kept per pass). A descriptor, not a string, so a
+ *   new kind is a new case in `storageKey` and nothing else changes.
+ * @property {string} kind   One of SURFACES.
+ * @property {string|null} id  null when nothing real is open yet.
+ * @property {string} [room]
+ * @property {number} [page]
+ * @property {string} [pass]
+ */
+
 /** What a stroke is on, and therefore which coordinates its points are in. */
 export const SURFACES = Object.freeze([
   'card',       // a question card
@@ -74,8 +88,9 @@ export const MASK_KINDS = Object.freeze(['cover', 'occlusion', 'flap', 'ghost'])
  * here, because the drawing engine has not moved yet.
  *
  * @typedef {Object} BoardApi
- * @property {(objectId: string, surface: string) => void} open
- *   Show a World object. The board forgets nothing: ink is keyed by object.
+ * @property {(surface: Surface | (() => Surface)) => void} open
+ *   Show a surface. The board forgets nothing: ink is keyed by the surface, and
+ *   reopening the same one brings it back.
  * @property {() => Readonly<Stroke[]>} strokes
  *   A read-only view. Callers must not mutate it.
  * @property {(s: Stroke) => void} addStroke
@@ -244,4 +259,238 @@ export function keepObjects(pred) {
   let w = 0;
   for (let i = 0; i < objects.length; i++) if (pred(objects[i], i)) objects[w++] = objects[i];
   objects.length = w;
+}
+
+/* ------------------------------------------------------------------ *
+ * What is open, and where it is kept.
+ *
+ * Section 6 step 8. The board is open on a Surface, and the surface is
+ * the only thing that decides where its ink is stored. Today there is one
+ * kind, `card` (a question card, in a room), and `storageKey` maps it to
+ * the key the site has always used. A PDF page or a topic is a new case
+ * in that one function; nothing that calls save or load changes.
+ *
+ * The keys are legacy on purpose: boards he drew months ago must open.
+ *   room_<ROOM>_q_<questionId>   where everything is written today
+ *   q_<questionId>               read-only, his pre-room local drawings
+ * ------------------------------------------------------------------ */
+
+import { idbGet, idbSet } from '../core/db.js';
+
+/** @type {Surface|(() => Surface)|null} */
+let openSurface = null;
+
+/**
+ * Open a surface.
+ *
+ * Takes a descriptor, or a function that returns one. The function form is
+ * for now: app.js still owns switching questions and joining rooms, so the
+ * board asks what is open rather than being told, and no path can change
+ * the question without the board noticing and save ink under the wrong key.
+ * When question switching moves into the Desk, the descriptor form becomes
+ * the only one and the function form goes.
+ *
+ * @param {Surface|(() => Surface)} surfaceOrFn
+ */
+export function open(surfaceOrFn) {
+  openSurface = surfaceOrFn;
+}
+
+/** @returns {Surface|null} What is open right now. */
+export function surface() {
+  const s = typeof openSurface === 'function' ? openSurface() : openSurface;
+  return s && typeof s === 'object' ? s : null;
+}
+
+/**
+ * Where this surface's ink is written.
+ * @param {Surface|null} [s]
+ * @returns {string|null} null when nothing real is open, or when the kind is
+ *   not one the store knows yet.
+ */
+export function storageKey(s = surface()) {
+  if (!s || !s.id) return null;
+  if (s.kind === 'card') return `room_${s.room || 'LOCAL'}_q_${s.id}`;
+  return null;
+}
+
+/**
+ * Every key worth reading for this surface: where it is written first, then
+ * the older places, oldest last. Reading falls through them; writing only
+ * ever uses the first.
+ * @param {Surface|null} [s]
+ * @returns {string[]}
+ */
+export function storageKeys(s = surface()) {
+  const key = storageKey(s);
+  if (!key) return [];
+  // Before rooms, a local board was just `q_<id>`. Still his work; still opens.
+  if (s.kind === 'card' && (s.room || 'LOCAL') === 'LOCAL') return [key, `q_${s.id}`];
+  return [key];
+}
+
+/** @type {(() => Object)|null} */
+let collectExtras = null;
+/** @type {((record: Object) => void)|null} */
+let applyExtras = null;
+
+/**
+ * What else rides along with the ink.
+ *
+ * The board keeps strokes. A saved board also holds a Desmos state, pasted
+ * photos, on-board widgets and a replaced figure — none of which the board
+ * knows anything about, and none of which it is going to import. The screen
+ * that owns them hands over `collect` (what to add to the record) and
+ * `apply` (what to do with a record that was read), and this file stays a
+ * store of ink with a payload it does not open.
+ *
+ * @param {{ collect?: () => Object, apply?: (record: Object) => void }} fns
+ */
+export function bindExtras({ collect = null, apply = null } = {}) {
+  collectExtras = collect;
+  applyExtras = apply;
+}
+
+/**
+ * Write the open surface's board. A surface with no key (nothing open) is
+ * not an error: there is simply nothing to save.
+ * @returns {Promise<void>}
+ */
+export async function saveWorkspace() {
+  const key = storageKey();
+  if (!key) return;
+  await idbSet(key, { objects, ...(collectExtras ? collectExtras() : null) });
+}
+
+/**
+ * Read the open surface's board back, falling through the older keys.
+ * @returns {Promise<Object|null>} the record, or null when there is none.
+ */
+export async function loadWorkspace() {
+  const keys = storageKeys();
+  let rec = null;
+  for (const k of keys) {
+    rec = await idbGet(k);
+    if (rec) break;
+  }
+  if (!rec) return null;
+  setObjects(rec.objects || []);
+  if (applyExtras) applyExtras(rec);
+  return rec;
+}
+
+/* ------------------------------------------------------------------ *
+ * Undo.
+ *
+ * Situation 9: his undo never removes a friend's stroke. An entry holds
+ * the "before" of only the objects his own action changed, and anything a
+ * peer touched while it was open is marked and left alone.
+ *
+ * The stacks are per question, not per storage key: switching rooms on the
+ * same question keeps the stack, which is what the site has always done.
+ * ------------------------------------------------------------------ */
+
+/** @type {Object<string, Array>} */
+const undoStacks = {};
+/** @type {Object<string, Array>} */
+const redoStacks = {};
+const UNDO_DEPTH = 80;
+
+/** @type {{ key: string, before: Map<string,string>, remote: Set<string> }|null} */
+let undoOpen = null;
+
+/** @type {(() => boolean)|null} */
+let isDrawing = null;
+/** @type {(() => void)|null} */
+let afterChange = null;
+
+/**
+ * What the undo stack needs from the screen it is under.
+ * @param {{ isDrawing?: () => boolean, afterChange?: () => void }} fns
+ *   `isDrawing` keeps an entry open while a stroke is still being drawn;
+ *   `afterChange` is what the screen does once an undo or a redo has been
+ *   applied — clear the selection, repaint, save, tell the room.
+ */
+export function bindUndo({ isDrawing: drawing = null, afterChange: after = null } = {}) {
+  isDrawing = drawing;
+  afterChange = after;
+}
+
+/** The bucket these entries belong to: the thing being worked on, not the room. */
+function undoKey() {
+  const s = surface();
+  return (s && s.id) || '';
+}
+
+function objMap() {
+  return new Map(objects.filter((o) => o && o.id).map((o) => [o.id, JSON.stringify(o)]));
+}
+
+/** Close the open entry and keep it, if his action actually changed anything. */
+export function closeUndo() {
+  const e = undoOpen;
+  if (!e) return;
+  undoOpen = null;
+  const now = objMap();
+  const ids = new Set([...e.before.keys(), ...now.keys()]);
+  const changes = [];
+  ids.forEach((id) => {
+    if (!e.remote.has(id) && e.before.get(id) !== now.get(id)) {
+      changes.push([id, e.before.has(id) ? e.before.get(id) : null]);
+    }
+  });
+  if (!changes.length) return;
+  const u = undoStacks[e.key] || (undoStacks[e.key] = []);
+  u.push(changes);
+  if (u.length > UNDO_DEPTH) u.shift();
+  redoStacks[e.key] = [];
+}
+
+/** Start an entry: call it before changing anything. */
+export function pushUndo() {
+  closeUndo();
+  const e = undoOpen = { key: undoKey(), before: objMap(), remote: new Set() };
+  // An action that is one gesture (a stroke, a drag) keeps the entry open
+  // until the gesture ends; anything else closes on the next turn of the loop.
+  setTimeout(() => { if (undoOpen === e && !(isDrawing && isDrawing())) closeUndo(); }, 0);
+}
+
+/** Throw the open entry away — the action it was for did not happen. */
+export function dropUndo() {
+  undoOpen = null;
+}
+
+/** A peer changed this object while his entry was open: it is not his to undo. */
+export function noteRemote(id) {
+  if (undoOpen && id) undoOpen.remote.add(id);
+}
+
+/** Apply a list of [id, json|null] and return the list that undoes it. */
+function applyChanges(changes) {
+  const inv = [];
+  changes.forEach(([id, json]) => {
+    const i = objects.findIndex((o) => o.id === id);
+    inv.push([id, i >= 0 ? JSON.stringify(objects[i]) : null]);
+    if (json === null) { if (i >= 0) objects.splice(i, 1); }
+    else { const o = JSON.parse(json); if (i >= 0) objects[i] = o; else objects.push(o); }
+  });
+  return inv;
+}
+
+/** Undo his last act on what is open. */
+export function undo() {
+  closeUndo();
+  const key = undoKey(), u = undoStacks[key];
+  if (!u || !u.length) return;
+  (redoStacks[key] || (redoStacks[key] = [])).push(applyChanges(u.pop()));
+  if (afterChange) afterChange();
+}
+
+/** Redo it. */
+export function redo() {
+  closeUndo();
+  const key = undoKey(), r = redoStacks[key];
+  if (!r || !r.length) return;
+  (undoStacks[key] || (undoStacks[key] = [])).push(applyChanges(r.pop()));
+  if (afterChange) afterChange();
 }
