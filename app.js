@@ -1,6 +1,7 @@
 import { idbGet, idbSet } from './src/core/db.js';
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
 import { initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
+import { buildCatalog } from './src/world/catalog.js';
 
 (function () {
   initIdentity();   // who he is, before anything reads it
@@ -11,36 +12,18 @@ import { initSettings, onSettingsSaved, resetSettings, saveSettings, settings } 
     if (typeof paintKeyHints === 'function') paintKeyHints();
     syncProfileToSupabase();
   });
-  const QUESTIONS = window.SAT_QUESTIONS || [];
-  // Cards: only the new (v2) cards are shown. Old card ids are mapped to their replacements,
-  // so question links and cards already pinned on a board keep working.
-  const ALL_CARDS = window.SAT_FORMULAS || [];
-  const CARD_MAP_OLD = window.CARD_MAP_OLD || {};
-  const TOPIC_ORDER = ['linear', 'advanced', 'ratios', 'data', 'geometry', 'trig', 'circles', 'desmos', 'strategy'];
-  const NEW_CARDS = ALL_CARDS.filter(f => f && f.v === 2);
-  const FORMULAS = (NEW_CARDS.length ? NEW_CARDS : ALL_CARDS)
-    .map((f, i) => ({ f, i }))
-    .sort((a, b) => {
-      const ta = TOPIC_ORDER.indexOf(a.f.topic), tb = TOPIC_ORDER.indexOf(b.f.topic);
-      if (ta !== tb) return (ta < 0 ? 99 : ta) - (tb < 0 ? 99 : tb);
-      const ba = a.f.badge === 'bonus' ? 1 : 0, bb = b.f.badge === 'bonus' ? 1 : 0;
-      return ba - bb || a.i - b.i;
-    })
-    .map(x => x.f);
-  const CARD_BY_ID = {};
-  FORMULAS.forEach(f => { CARD_BY_ID[f.id] = f; });
-  // Old or new id → list of new card ids.
-  const resolveCardIds = (id) => CARD_BY_ID[id] ? [id] : (CARD_MAP_OLD[id] || []).filter(n => CARD_BY_ID[n]);
-  const cardById = (id) => CARD_BY_ID[id] || CARD_BY_ID[resolveCardIds(id)[0]] || null;
-  if (window.FORMULA_OVERRIDES) {
-    QUESTIONS.forEach(q => { if (window.FORMULA_OVERRIDES[q.id]) q.formulas = window.FORMULA_OVERRIDES[q.id]; });
-  }
-  QUESTIONS.forEach(q => {
-    let ids = [];
-    (q.formulas || []).forEach(id => resolveCardIds(id).forEach(n => { if (!ids.includes(n)) ids.push(n); }));
-    if (window.CARD_LINK_FIX) ids = window.CARD_LINK_FIX(q, ids).filter(n => CARD_BY_ID[n]);
-    q.formulas = ids;
+  // The banks are handed to the catalog rather than read inside it, so world/
+  // can be imported and checked in Node exactly as the browser runs it.
+  const catalog = buildCatalog({
+    questions: window.SAT_QUESTIONS || [],
+    cards: window.SAT_FORMULAS || [],
+    cardMapOld: window.CARD_MAP_OLD || {},
+    formulaOverrides: window.FORMULA_OVERRIDES || null,
+    cardLinkFix: window.CARD_LINK_FIX || null,
   });
+  const QUESTIONS = catalog.questions;
+  const FORMULAS = catalog.cards;
+  const cardById = catalog.card;
   const CK = window.CardKit;
   const cardApi = () => ({ renderMath, putInDesmos });
 
