@@ -1360,13 +1360,6 @@
   boardCanvas.addEventListener('pointerdown', () => { if (tipShown) setTimeout(hideTip, 1200); });
 
   function renderColorPalette() { renderColorPaletteNew(); }
-  function renderColorPaletteOld() {
-    const mount = document.getElementById('colorPaletteMount');
-    mount.innerHTML = settings.colors.map(c => `<span class="cdot ${inkColor === c ? 'active' : ''}" data-color="${c}" style="background:${c};"></span>`).join('');
-    mount.querySelectorAll('.cdot').forEach(dot => {
-      dot.onclick = () => { inkColor = dot.dataset.color; renderColorPalette(); };
-    });
-  }
   document.querySelectorAll('#inkStyleBar .tbtn[data-width]').forEach(b => {
     b.onclick = () => {
       document.querySelectorAll('#inkStyleBar .tbtn[data-width]').forEach(x => x.classList.remove('active'));
