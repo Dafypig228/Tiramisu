@@ -203,7 +203,7 @@ moved out". `homeCam` is the camera's, and it goes with `cam` to `desk/canvas`.
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `homeCam` | 33 | STATE |
+| `fn` | `homeCam` | 37 | STATE |
 
 ### `desk/canvas` — 30
 
