@@ -10,7 +10,8 @@
  *   2. no bare import specifiers anywhere (rule 1: no CDN, no node_modules)
  *   3. every classic script parses
  *   4. the contracts accept what they should and reject what they should not
- *   5. no duplicate question ids across the banks
+ *   5. no duplicate question ids across the banks, and the hand-written NUET
+ *      section <select> still matches world/nuet.js
  *   6. tools/check_cards.js passes
  *
  * Not here yet: "every bank passes world/schema validate()". The banks are
@@ -179,6 +180,15 @@ expect('a profile whose pace contradicts its length is caught',
 
 // ---- 5. no duplicate question ids across the banks ----
 const html = readFileSync(join(root, 'index.html'), 'utf8');
+
+// The NUET section list is hand-written HTML, and every record is filed under
+// whatever that <select> says, so the two drifting apart would file questions
+// under a section nothing else knows.
+const nuet = await import(pathToFileURL(join(root, 'src/world/nuet.js')).href);
+const sel = (html.match(/<select id="nuetSection">[\s\S]*?<\/select>/) || [''])[0];
+const nuetOptions = [...sel.matchAll(/<option[^>]*>([^<]*)</g)].map((m) => m[1].trim());
+expect('the NUET section <select> matches NUET_SECTIONS',
+  nuetOptions.length > 0 && nuetOptions.join('|') === nuet.NUET_SECTIONS.join('|'));
 const srcs = [...html.matchAll(/<script src="([^"]+)"/g)]
   .map((m) => m[1].split('?')[0])
   .filter((s) => !/^https?:|app\.js|config\.js|^vendor\//.test(s));

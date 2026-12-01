@@ -2,6 +2,7 @@ import { idbGet, idbSet } from './src/core/db.js';
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
 import { initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
 import { buildCatalog } from './src/world/catalog.js';
+import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/world/nuet.js';
 
 (function () {
   initIdentity();   // who he is, before anything reads it
@@ -3408,16 +3409,7 @@ import { buildCatalog } from './src/world/catalog.js';
     switchQuestion(next);
   }
   /* ==================== NUET BANK — questions added from photos (stored on this device) ==================== */
-  const NUET_SECTIONS = ['Math', 'Critical thinking', 'Problem solving'];
-  function nuetDb() { return new Promise((ok, no) => { const r = indexedDB.open('tiramisu_nuet', 1); r.onupgradeneeded = () => r.result.createObjectStore('q', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); }
-  async function nuetAll() { const db = await nuetDb(); return new Promise(ok => { const r = db.transaction('q').objectStore('q').getAll(); r.onsuccess = () => ok(r.result || []); r.onerror = () => ok([]); }); }
-  async function nuetPut(rec) { const db = await nuetDb(); return new Promise((ok, no) => { const t = db.transaction('q', 'readwrite'); t.objectStore('q').put(rec); t.oncomplete = () => ok(); t.onerror = () => no(t.error); }); }
-  async function nuetDel(id) { const db = await nuetDb(); return new Promise(ok => { const t = db.transaction('q', 'readwrite'); t.objectStore('q').delete(id); t.oncomplete = () => ok(); t.onerror = () => ok(); }); }
-  function nuetToQ(r) { return { id: r.id, topic: 'NUET · ' + r.section, difficulty: '', num: '#' + r.n, prompt: '', photo: true, diagramHtml: `<img class="nuet-photo" src="${r.img}" alt="NUET question ${r.n}">`, type: 'mcq', choices: { A: '', B: '', C: '', D: '', E: '' }, answer: r.answer || '', formulas: [] }; }
-  async function loadNuetQuestions() {
-    try { (await nuetAll()).sort((a, b) => a.n - b.n).forEach(r => { if (!QUESTIONS.some(q => q.id === r.id)) QUESTIONS.push(nuetToQ(r)); }); }
-    catch (e) { console.warn('NUET bank', e); }
-  }
+  // The bank itself is world/nuet.js now; what is left here is the modal.
   async function photoToJpeg(file) { // shrink to a sane size so thousands of photos fit
     const bmp = await createImageBitmap(file), k = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
     const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
@@ -3954,7 +3946,7 @@ import { buildCatalog } from './src/world/catalog.js';
     setPanHint();
     initTopicDropdown();
     resizeCanvas();
-    await loadNuetQuestions(); initTopicDropdown();
+    await loadNuetQuestions(QUESTIONS); initTopicDropdown();
     if (!window.supabase && window.__libsReady) await Promise.race([window.__libsReady, new Promise(r => setTimeout(r, 4000))]);
     await initSupabase(true);
     setTool(settings.defaultTool || 'pen');
