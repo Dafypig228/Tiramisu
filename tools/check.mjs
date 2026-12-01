@@ -1,0 +1,217 @@
+/**
+ * tools/check.mjs — the checks that run in CI.
+ *
+ * Run: node tools/check.mjs   (from the site folder)
+ *
+ * ARCHITECTURE.md section 7. There is no build step, so this is the only thing
+ * standing between a typo and a blank page on GitHub Pages.
+ *
+ *   1. every ES module under src/ parses and its imports resolve
+ *   2. no bare import specifiers anywhere (rule 1: no CDN, no node_modules)
+ *   3. every classic script parses
+ *   4. the contracts accept what they should and reject what they should not
+ *   5. no duplicate question ids across the banks
+ *   6. tools/check_cards.js passes
+ *
+ * Not here yet: "every bank passes world/schema validate()". The banks are
+ * still in their old shape; they start going through world/ at section 6
+ * step 7, with the migration, and this file gains that check then.
+ */
+import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createContext, runInContext } from 'node:vm';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join, dirname, relative, extname, resolve } from 'node:path';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const SKIP = [/^vendor[\\/]/, /^_backup_/, /^_to_delete[\\/]/, /^Claude outputs[\\/]/, /^node_modules[\\/]/, /^\.git[\\/]/];
+
+const problems = [];
+const fail = (s) => problems.push(s);
+let checked = 0;
+
+/** @returns {string[]} repo-relative paths */
+function walk(dir = root) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    const rel = relative(root, full);
+    if (SKIP.some((re) => re.test(rel))) continue;
+    if (statSync(full).isDirectory()) out.push(...walk(full));
+    else out.push(rel);
+  }
+  return out;
+}
+
+const files = walk();
+const scripts = files.filter((f) => ['.js', '.mjs'].includes(extname(f)));
+const srcModules = scripts.filter((f) => f.replace(/\\/g, '/').startsWith('src/'));
+const classics = scripts.filter((f) => !srcModules.includes(f) && !f.replace(/\\/g, '/').startsWith('tools/'));
+
+// ---- 1. every module under src/ parses, and importing it resolves its imports ----
+for (const f of srcModules) {
+  try {
+    await import(pathToFileURL(join(root, f)).href);
+    checked++;
+  } catch (e) {
+    fail(`${f}: will not import — ${e.message}`);
+  }
+}
+
+// ---- 2 & 3. imports: relative only, and they must exist ----
+// Only real import/export statements. The banks are full of prose like
+// `from "(3)one-variable data....pdf"`, which is not an import.
+const IMPORT_RES = [
+  /\b(?:import|export)\s[^;\n]*?\bfrom\s*['"]([^'"]+)['"]/g,  // static, with a from clause
+  /\bimport\s*['"]([^'"]+)['"]/g,                             // side-effect only
+  /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,                   // dynamic
+];
+for (const f of scripts) {
+  const text = readFileSync(join(root, f), 'utf8');
+  const specs = IMPORT_RES.flatMap((re) => [...text.matchAll(re)].map((m) => m[1]));
+  for (const spec of specs) {
+    if (spec.startsWith('node:')) continue;             // CI scripts may use the stdlib
+    if (/^https?:/.test(spec)) {
+      fail(`${f}: imports over the network ("${spec}"). Libraries live in vendor/.`);
+      continue;
+    }
+    if (!spec.startsWith('.') && !spec.startsWith('/')) {
+      fail(`${f}: bare import specifier "${spec}". There is no build step and no import map; `
+        + 'commit a browser-ready bundle in vendor/ and import it by relative path.');
+      continue;
+    }
+    const target = resolve(dirname(join(root, f)), spec);
+    if (!existsSync(target) && !existsSync(`${target}.js`) && !existsSync(`${target}.mjs`)) {
+      fail(`${f}: imports "${spec}", which does not exist`);
+    }
+  }
+}
+
+// ---- 3. classic scripts (browser <script> files, CommonJS tools) parse ----
+for (const f of classics) {
+  try {
+    execFileSync(process.execPath, ['--check', join(root, f)], { stdio: 'pipe' });
+    checked++;
+  } catch (e) {
+    fail(`${f}: does not parse — ${String(e.stderr || e.message).split('\n').slice(0, 3).join(' ')}`);
+  }
+}
+
+// ---- 4. the contracts accept the good and reject the bad ----
+const schema = await import(pathToFileURL(join(root, 'src/world/schema.js')).href);
+const log = await import(pathToFileURL(join(root, 'src/you/log.js')).href);
+const board = await import(pathToFileURL(join(root, 'src/desk/board.js')).href);
+const profiles = await import(pathToFileURL(join(root, 'src/core/profiles.js')).href);
+
+/** @param {string} name @param {boolean} cond */
+const expect = (name, cond) => { if (!cond) fail(`contract: ${name}`); else checked++; };
+
+const goodQuestion = {
+  id: 'q:tsa-oxford-2016-s1-14', kind: 'question', v: 1,
+  origin: { source: 'src:abc123', place: { page: 11, box: [0.1, 0.2, 0.9, 0.5] } },
+  props: {
+    text: 'What is the value of $x$?', options: { A: '1', B: '2', C: '3' },
+    answer: 'C', type: 'single', lang: 'en', flags: [], text_from: 'layer', verified: true,
+  },
+  provenance: { by: 'ingest', upload: 'up:1' },
+};
+expect('a good question record passes', schema.validate([goodQuestion]).ok);
+expect('an answer no option offers is caught',
+  !schema.validate([{ ...goodQuestion, props: { ...goodQuestion.props, answer: 'E' } }]).ok);
+expect('an unknown kind is caught', !schema.validate([{ ...goodQuestion, kind: 'thing' }]).ok);
+expect('a duplicate id is caught', !schema.validate([goodQuestion, goodQuestion]).ok);
+expect('a box outside the page is caught',
+  !schema.validate([{ ...goodQuestion, origin: { source: 'src:a', place: { page: 1, box: [0, 0, 2, 1] } } }]).ok);
+expect('an AI record with no reason is caught',
+  !schema.validate([{ ...goodQuestion, provenance: { by: 'ai' } }]).ok);
+expect('a date with no kind is caught',
+  schema.validateDate({ text: '1711-1781', from: 1711, to: 1781 }).length > 0);
+expect('life and reign dates both pass',
+  schema.validateDate({ text: '1711-1781', kind: 'life', from: 1711, to: 1781 }).length === 0
+  && schema.validateDate({ text: '1771-1781', kind: 'reign', from: 1771, to: 1781 }).length === 0);
+expect('an unverified vision question shows its crop',
+  schema.displayAs({ text_from: 'vision', verified: false, flags: [] }) === 'crop');
+expect('a verified clean vision question shows its text',
+  schema.displayAs({ text_from: 'vision', verified: true, flags: [] }) === 'text');
+expect('a flagged text-layer question shows both',
+  schema.displayAs({ text_from: 'layer', verified: true, flags: ['table footnote merged'] }) === 'text+crop');
+expect('a link to a missing record is caught',
+  !schema.validate([goodQuestion], [{ from: goodQuestion.id, rel: 'about', to: 'p:nobody', provenance: { by: 'rule' } }]).ok);
+
+const goodEntry = { id: 'l1', t: 1000, verb: 'q.pick', object: 'q:1', v: log.LOG_SCHEMA_VERSION };
+expect('a good log entry passes', log.validate([goodEntry]).ok);
+expect('an unknown verb is caught', !log.validate([{ ...goodEntry, verb: 'q.vibe' }]).ok);
+expect('a log that goes back in time is caught',
+  !log.validate([goodEntry, { ...goodEntry, id: 'l2', t: 500 }]).ok);
+expect('a fast pick at the end of a section is a panic fill',
+  log.isPanicFill({ msOnQuestion: 900, msLeftInSection: 30000 }));
+expect('a considered answer at the end of a section is not',
+  !log.isPanicFill({ msOnQuestion: 40000, msLeftInSection: 30000 }));
+expect('panic fills never feed the models', !log.countsTowardModels({ verb: 'q.fill' }));
+
+const goodStroke = {
+  id: 's1', tool: 'pen', color: '#2A1D16', w: 2, surface: 'card',
+  attempt: 1, pass: 'first', owner: 'mine', pts: [[0, 0, 0.5, 0], [1, 1, 0.5, 16]],
+};
+expect('a good stroke passes', board.validate({ strokes: [goodStroke] }).ok);
+expect('a blind-review stroke on a redo passes',
+  board.validate({ strokes: [{ ...goodStroke, pass: 'blind', attempt: 2, owner: 'room' }] }).ok);
+expect('a stroke with no points is caught', !board.validate({ strokes: [{ ...goodStroke, pts: [] }] }).ok);
+expect('a stroke whose time runs backwards is caught',
+  !board.validate({ strokes: [{ ...goodStroke, pts: [[0, 0, 0.5, 30], [1, 1, 0.5, 0]] }] }).ok);
+expect('a point without t is caught',
+  !board.validate({ strokes: [{ ...goodStroke, pts: [[0, 0, 0.5]] }] }).ok);
+expect('page_norm points outside the page are caught',
+  !board.validate({ strokes: [{ ...goodStroke, surface: 'page_norm', pts: [[2, 0, 0.5, 0]] }] }).ok);
+expect('a cover on a PDF page passes',
+  board.validate({ masks: [{ id: 'm1', kind: 'cover', surface: 'page_norm', box: [0.1, 0.1, 0.4, 0.2], lifted: false }] }).ok);
+
+expect('the profiles pass their own checks', profiles.validate().ok);
+expect('NUET is 60 questions', profiles.totalQuestions(profiles.NUET) === 60);
+expect('NUET has no negative marking', profiles.NUET.negativeMarking === false);
+expect('NUET is pencil-only with no calculator',
+  profiles.NUET.input === 'paper' && profiles.NUET.calculator === 'none');
+expect('NUET can run a mock', profiles.canRunMock(profiles.NUET).ok);
+expect('SAT cannot run a mock until its sections and timing are filled in',
+  !profiles.canRunMock(profiles.SAT).ok);
+expect('a profile whose pace contradicts its length is caught',
+  profiles.validateProfile({ ...profiles.NUET, secondsPerQuestion: 60 }).length > 0);
+
+// ---- 5. no duplicate question ids across the banks ----
+const html = readFileSync(join(root, 'index.html'), 'utf8');
+const srcs = [...html.matchAll(/<script src="([^"]+)"/g)]
+  .map((m) => m[1].split('?')[0])
+  .filter((s) => !/^https?:|app\.js|config\.js|^vendor\//.test(s));
+const stub = () => new Proxy(function () {}, {
+  get: (t, k) => (k === Symbol.toPrimitive ? () => '' : stub()), apply: () => stub(), set: () => true,
+});
+const ctx = { console };
+ctx.window = ctx; ctx.document = stub(); ctx.navigator = { userAgent: '' }; ctx.setTimeout = () => 0;
+createContext(ctx);
+for (const s of srcs) {
+  if (/q_circles/.test(s)) ctx.SAT_QUESTIONS = [];
+  runInContext(readFileSync(join(root, s), 'utf8'), ctx, { filename: s });
+}
+const ids = new Map();
+for (const q of ctx.SAT_QUESTIONS || []) {
+  if (!q || !q.id) { fail('a question in the banks has no id'); continue; }
+  ids.set(q.id, (ids.get(q.id) || 0) + 1);
+}
+for (const [id, n] of ids) if (n > 1) fail(`duplicate question id "${id}" (${n} times)`);
+checked++;
+
+// ---- 6. the card checks ----
+try {
+  execFileSync(process.execPath, [join(root, 'tools/check_cards.js')], { stdio: 'pipe', cwd: root });
+  checked++;
+} catch (e) {
+  fail(`tools/check_cards.js failed:\n${String(e.stdout || e.message).trim()}`);
+}
+
+// ---- report ----
+if (problems.length) {
+  console.error(problems.join('\n'));
+  console.error(`\n${problems.length} problem(s)`);
+  process.exit(1);
+}
+console.log(`OK: ${checked} checks, ${scripts.length} script(s), ${ids.size} questions, no duplicate ids.`);

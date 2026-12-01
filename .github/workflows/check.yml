@@ -1,0 +1,27 @@
+name: check
+
+# There is no build step: what is in the repo is what GitHub Pages serves.
+# This is the only thing between a typo and a blank page, so it runs on every
+# push and every pull request. ARCHITECTURE.md section 7.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # 22 is the floor: src/*.js are ES modules, and the repo says so in
+          # package.json rather than relying on Node's syntax detection.
+          node-version: '22'
+      - run: node tools/check.mjs
+
+# Not run here: tools/bench/score.mjs. The 43-case people-linking benchmark
+# needs tools/bench/people-linking-ru-kz.json, which holds text from Adil's own
+# files and is never committed. Run it by hand whenever the upload model or its
+# prompt changes.
