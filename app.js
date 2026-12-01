@@ -4,11 +4,14 @@ import {
   bindExtras, bindUndo, closeUndo, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
   open as openBoard, pushUndo, redo, saveWorkspace, setObjects, undo,
 } from './src/desk/board.js';
+import { bindTextMetrics, getBounds, hitTest } from './src/desk/canvas.js';
 import {
   cam, onCameraChange, panBy, panTo, resetCamera, screenToWorld, setCamera, worldToScreen,
   zoomAnchored, zoomAt,
 } from './src/desk/camera.js';
-import { polyWorld, trySnap, vadd, vdist, vmul, vsub } from './src/desk/snap.js';
+import { drawGrid, drawGridPoint, gridAt, snapToGrid } from './src/desk/grid.js';
+import { trySnap } from './src/desk/snap.js';
+import { drawMark, drawPoly, drawStamp } from './src/desk/strokes.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/world/nuet.js';
 
@@ -1228,41 +1231,9 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     };
   });
 
-  function getBounds(o) {
-    if (o.type === 'pin') { const r = 15 / cam.z; return { x: o.x - r, y: o.y - r, w: 2 * r, h: 2 * r }; }
-    if (o.type === 'stroke') {
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const p of o.points) { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); }
-      return { x: minX - 5, y: minY - 5, w: Math.max(14, maxX - minX + 10), h: Math.max(14, maxY - minY + 10) };
-    }
-    if (o.type === 'text') { const tb = textBlock(o.text, o.fontSize || 19); return { x: o.x, y: o.y, w: tb.w, h: tb.h }; }
-    if (o.type === 'gpt') return { x: o.x - 6, y: o.y - 6, w: 12, h: 12 };
-    if (o.type === 'angleArc') { const r = o.r || 1; return { x: o.x - r, y: o.y - r, w: 2 * r, h: 2 * r }; }
-    return { x: Math.min(o.x, o.x + o.w), y: Math.min(o.y, o.y + o.h), w: Math.abs(o.w), h: Math.abs(o.h) };
-  }
-
-  function hitTest(pt, ok, edgesOnly) {
-    const tol = 11 / cam.z;
-    for (let i = objects.length - 1; i >= 0; i--) {
-      const o = objects[i];
-      if (ok && !ok(o)) continue;
-      if (o.type === 'stroke') { if (o.points.some(p => Math.hypot(p.x - pt.x, p.y - pt.y) < tol)) return o; }
-      else if (o.type === 'line' || o.type === 'poly') { // grab the drawn edges (or the inside of a closed shape), not the whole box
-        const V = o.type === 'line' ? [{ x: o.x, y: o.y }, { x: o.x + o.w, y: o.y + o.h }] : polyWorld(o), m = V.length;
-        let hit = false;
-        for (let k = 0; k < m - (o.type === 'poly' && o.closed ? 0 : 1) && !hit; k++) { const A = V[k], B = V[(k + 1) % m], ab = vsub(B, A), L2 = ab.x * ab.x + ab.y * ab.y || 1, t = Math.max(0, Math.min(1, ((pt.x - A.x) * ab.x + (pt.y - A.y) * ab.y) / L2)); hit = vdist(pt, vadd(A, vmul(ab, t))) < tol; }
-        if (!hit && !edgesOnly && o.type === 'poly' && o.closed) { let inside = false; for (let a = 0, b = m - 1; a < m; b = a++) { if ((V[a].y > pt.y) !== (V[b].y > pt.y) && pt.x < (V[b].x - V[a].x) * (pt.y - V[a].y) / (V[b].y - V[a].y) + V[a].x) inside = !inside; } hit = inside; }
-        if (hit) return o;
-      }
-      else if (o.type === 'grid') {
-        // a grid is only grabbed by its edge, so you can still draw and lasso on top of it
-        const b = getBounds(o), t2 = tol * 1.4;
-        const inX = pt.x >= b.x - t2 && pt.x <= b.x + b.w + t2, inY = pt.y >= b.y - t2 && pt.y <= b.y + b.h + t2;
-        if (inX && inY && (pt.x < b.x + t2 || pt.x > b.x + b.w - t2 || pt.y < b.y + t2 || pt.y > b.y + b.h - t2)) return o;
-      } else { const b = getBounds(o); if (pt.x >= b.x - tol && pt.x <= b.x + b.w + tol && pt.y >= b.y - tol && pt.y <= b.y + b.h + tol) return o; }
-    }
-    return null;
-  }
+  // getBounds and hitTest are desk/canvas.js. How tall a text object is
+  // depends on the maths layout, which is still in here, so hand it over.
+  bindTextMetrics((text, fs) => textBlock(text, fs));
 
   function isInsideDiagram(pt) {
     if (!currentQ().diagramHtml && !customDiagramImg) return false;
@@ -1274,18 +1245,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   // The geometry of it is desk/snap.js, which reads no globals: this is the
   // board state it is handed. drawPoly stays here, with the renderer.
   const snapWorld = () => ({ objects, zoom: cam.z, snapToGrid, getBounds });
-  function drawPoly(o, c) {
-    const V = polyWorld(o); if (V.length < 2) return;
-    c.strokeStyle = o.color; c.lineWidth = o.width || 2.5; c.lineJoin = 'round'; c.lineCap = 'round';
-    c.beginPath(); c.moveTo(V[0].x, V[0].y); for (let i = 1; i < V.length; i++) c.lineTo(V[i].x, V[i].y); if (o.closed) c.closePath(); c.stroke();
-    for (const i of (o.right || [])) { // right-angle mark
-      const n = V.length, B = V[i], A = V[(i - 1 + n) % n], C = V[(i + 1) % n];
-      if (!o.closed && (i === 0 || i === n - 1)) continue;
-      const s = Math.min(14, vdist(A, B) * 0.22, vdist(B, C) * 0.22), ua = vmul(vsub(A, B), 1 / (vdist(A, B) || 1)), uc = vmul(vsub(C, B), 1 / (vdist(C, B) || 1));
-      const p1 = vadd(B, vmul(ua, s)), p3 = vadd(B, vmul(uc, s)), p2 = vadd(p1, vmul(uc, s));
-      c.save(); c.lineWidth = Math.max(1.4, (o.width || 2.5) * 0.6); c.beginPath(); c.moveTo(p1.x, p1.y); c.lineTo(p2.x, p2.y); c.lineTo(p3.x, p3.y); c.stroke(); c.restore();
-    }
-  }
+  // drawPoly is desk/strokes.js now, with the other painters.
 
   function renderBoard(targetCtx = ctx, skipCam = false) {
     if (targetCtx === ctx && window.__tiramisuFeel) watchInk();
@@ -1440,23 +1400,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     }
   }
 
-  function drawStamp(o, c = ctx) {
-    const b = getBounds(o);
-    c.strokeStyle = o.color || '#111'; c.fillStyle = o.color || '#111'; c.lineWidth = 2.2; c.lineJoin = 'round'; c.font = 'bold 13px Inter, sans-serif';
-    if (o.kind === '306090') {
-      c.beginPath(); c.moveTo(b.x + 16, b.y + 8); c.lineTo(b.x + 16, b.y + b.h - 18); c.lineTo(b.x + b.w - 12, b.y + b.h - 18); c.closePath(); c.stroke();
-      c.strokeRect(b.x + 16, b.y + b.h - 30, 12, 12);
-      c.fillText('x√3', b.x - 10, b.y + b.h / 2); c.fillText('x', b.x + b.w / 2 - 4, b.y + b.h - 4); c.fillText('2x', b.x + b.w / 2 + 12, b.y + b.h / 2 - 12);
-    } else if (o.kind === '454590') {
-      c.beginPath(); c.moveTo(b.x + 18, b.y + 10); c.lineTo(b.x + 18, b.y + b.h - 18); c.lineTo(b.x + b.w - 18, b.y + b.h - 18); c.closePath(); c.stroke();
-      c.strokeRect(b.x + 18, b.y + b.h - 30, 12, 12);
-      c.fillText('x', b.x + 4, b.y + b.h / 2); c.fillText('x', b.x + b.w / 2 - 4, b.y + b.h - 4); c.fillText('x√2', b.x + b.w / 2 + 8, b.y + b.h / 2 - 10);
-    } else if (o.kind === 'axes') {
-      const mx = b.x + b.w / 2, my = b.y + b.h / 2;
-      c.beginPath(); c.moveTo(b.x, my); c.lineTo(b.x + b.w, my); c.moveTo(mx, b.y); c.lineTo(mx, b.y + b.h); c.stroke();
-      c.fillText('x', b.x + b.w - 10, my - 8); c.fillText('y', mx + 7, b.y + 12);
-    }
-  }
+  // The stamped figures are desk/strokes.js.
 
   /* ==================== POINTER EVENTS ==================== */
   let pState = null;
@@ -1590,53 +1534,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   }
 
   /* ==================== COORDINATE GRID ==================== */
-  function gridGeom(o) { const b = getBounds(o), u = o.u || 30; return { b, u, ox: b.x + b.w / 2, oy: b.y + b.h / 2, nx: Math.floor(b.w / 2 / u), ny: Math.floor(b.h / 2 / u) }; }
-  function drawGrid(o, c) {
-    const { b, u, ox, oy, nx, ny } = gridGeom(o);
-    c.save();
-    c.fillStyle = 'rgba(255,255,255,0.92)'; c.fillRect(b.x, b.y, b.w, b.h);
-    c.strokeStyle = '#e3e6ea'; c.lineWidth = 1;
-    c.beginPath();
-    for (let i = -nx; i <= nx; i++) { const x = ox + i * u; c.moveTo(x, b.y); c.lineTo(x, b.y + b.h); }
-    for (let j = -ny; j <= ny; j++) { const y = oy + j * u; c.moveTo(b.x, y); c.lineTo(b.x + b.w, y); }
-    c.stroke();
-    c.strokeStyle = '#d1d5db'; c.strokeRect(b.x, b.y, b.w, b.h);
-    c.strokeStyle = '#374151'; c.fillStyle = '#374151'; c.lineWidth = 1.6;
-    c.beginPath(); c.moveTo(b.x + 2, oy); c.lineTo(b.x + b.w - 2, oy); c.moveTo(ox, b.y + b.h - 2); c.lineTo(ox, b.y + 2); c.stroke();
-    const ah = 7;
-    c.beginPath(); c.moveTo(b.x + b.w - 2, oy); c.lineTo(b.x + b.w - 2 - ah, oy - ah * 0.6); c.lineTo(b.x + b.w - 2 - ah, oy + ah * 0.6); c.closePath(); c.fill();
-    c.beginPath(); c.moveTo(ox, b.y + 2); c.lineTo(ox - ah * 0.6, b.y + 2 + ah); c.lineTo(ox + ah * 0.6, b.y + 2 + ah); c.closePath(); c.fill();
-    const fs = Math.max(8, Math.min(13, u * 0.4)), step = u < 13 ? 5 : u < 22 ? 2 : 1;
-    c.font = `600 ${fs}px Inter, sans-serif`; c.fillStyle = '#6b7280';
-    c.textAlign = 'center'; c.textBaseline = 'top';
-    for (let i = -nx + 1; i < nx; i++) if (i && i % step === 0) { c.fillText(String(i).replace('-', '−'), ox + i * u, oy + 3); c.fillRect(ox + i * u - 0.6, oy - 3, 1.2, 6); }
-    c.textAlign = 'right'; c.textBaseline = 'middle';
-    for (let j = -ny + 1; j < ny; j++) if (j && j % step === 0) { c.fillText(String(j).replace('-', '−'), ox - 5, oy - j * u); c.fillRect(ox - 3, oy - j * u - 0.6, 6, 1.2); }
-    c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillStyle = '#374151'; c.font = `italic 700 ${fs + 2}px Inter, sans-serif`;
-    c.fillText('x', b.x + b.w - fs - 4, oy - 7); c.fillText('y', ox + 7, b.y + fs + 6);
-    c.restore();
-  }
-  function gridAt(pt) {
-    for (let i = objects.length - 1; i >= 0; i--) {
-      const o = objects[i]; if (o.type !== 'grid') continue;
-      const b = getBounds(o); if (pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h) return o;
-    }
-    return null;
-  }
-  function snapToGrid(pt) {
-    const g = gridAt(pt); if (!g) return null;
-    const { u, ox, oy } = gridGeom(g), gx = Math.round((pt.x - ox) / u), gy = Math.round((oy - pt.y) / u);
-    return { x: ox + gx * u, y: oy - gy * u, gx, gy };
-  }
-  function drawGridPoint(o, c) {
-    c.save(); c.fillStyle = o.color || '#111';
-    c.beginPath(); c.arc(o.x, o.y, 4.2, 0, Math.PI * 2); c.fill();
-    const label = `(${String(o.gx).replace('-', '−')}, ${String(o.gy).replace('-', '−')})`;
-    c.font = '700 12px Inter, sans-serif'; c.textBaseline = 'bottom';
-    c.lineWidth = 3.5; c.strokeStyle = 'rgba(255,255,255,0.95)'; c.lineJoin = 'round';
-    c.strokeText(label, o.x + 6, o.y - 5); c.fillText(label, o.x + 6, o.y - 5);
-    c.restore();
-  }
+  // The coordinate grid is desk/grid.js; the button that drops one stays here.
   document.getElementById('addGridBtn').onclick = () => {
     shapesMenu.classList.remove('show');
     pushUndo();
@@ -1651,29 +1549,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   };
 
   /* ==================== GEOMETRY MARKS ==================== */
-  function drawMark(o, c) {
-    c.save(); c.strokeStyle = o.color || '#111'; c.fillStyle = o.color || '#111'; c.lineWidth = o.width || 2.2; c.lineCap = 'round'; c.lineJoin = 'round';
-    const len = Math.hypot(o.w, o.h) || 1, ux = o.w / len, uy = o.h / len;
-    if (o.type === 'arrow') {
-      const hl = Math.min(16, len * 0.4) + (o.width || 2) * 1.5, ex = o.x + o.w, ey = o.y + o.h;
-      c.beginPath(); c.moveTo(o.x, o.y); c.lineTo(ex - ux * hl * 0.6, ey - uy * hl * 0.6); c.stroke();
-      c.beginPath(); c.moveTo(ex, ey); c.lineTo(ex - ux * hl - uy * hl * 0.5, ey - uy * hl + ux * hl * 0.5); c.lineTo(ex - ux * hl + uy * hl * 0.5, ey - uy * hl - ux * hl * 0.5); c.closePath(); c.fill();
-    } else if (o.type === 'rightMark') {
-      // a small square in the corner; you drag from the corner into the angle
-      const s = Math.max(6, len / Math.SQRT2), a = { x: (ux - uy) / Math.SQRT2 * s, y: (uy + ux) / Math.SQRT2 * s }, b = { x: (ux + uy) / Math.SQRT2 * s, y: (uy - ux) / Math.SQRT2 * s };
-      c.beginPath(); c.moveTo(o.x + a.x, o.y + a.y); c.lineTo(o.x + a.x + b.x, o.y + a.y + b.y); c.lineTo(o.x + b.x, o.y + b.y); c.stroke();
-    } else if (o.type === 'tick') {
-      // equal-length marks across a side; you drag along the side
-      const mx = o.x + o.w / 2, my = o.y + o.h / 2, tl = 8, n = o.n || 1, gap = 5;
-      for (let k = 0; k < n; k++) {
-        const off = (k - (n - 1) / 2) * gap, cx = mx + ux * off, cy = my + uy * off;
-        c.beginPath(); c.moveTo(cx - uy * tl, cy + ux * tl); c.lineTo(cx + uy * tl, cy - ux * tl); c.stroke();
-      }
-    } else if (o.type === 'angleArc') {
-      c.beginPath(); c.arc(o.x, o.y, o.r, o.a0, o.a1, o.ccw); c.stroke();
-    }
-    c.restore();
-  }
+  // The geometry marks and the arrows are desk/strokes.js.
 
   /* ==================== LASSO / MULTI-SELECT ==================== */
   var multiSel = [];
