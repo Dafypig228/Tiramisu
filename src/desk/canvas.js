@@ -7,11 +7,9 @@
  * the first thing out of the drawing engine and the last thing that should
  * ever grow a dependency.
  *
- * They read the board (`desk/board.js`) and the camera (`desk/camera.js`)
- * directly — both are the Desk's own — and nothing else, with one exception:
- * the height of a text object depends on how the maths in it lays out, which
- * is `desk/text`'s job and has not moved yet. `bindTextMetrics` is how that
- * arrives, and it goes away when the text engine moves.
+ * They read the board (`desk/board.js`), the camera (`desk/camera.js`) and
+ * the maths layout (`desk/text.js`, for how tall a text object is) directly.
+ * All three are the Desk's own; nothing else gets in.
  *
  * Tolerances are in screen pixels divided by the zoom, so a hit stays the same
  * size under his finger at any zoom. Moved out of app.js at section 6 step 8.
@@ -19,18 +17,7 @@
 import { objects } from './board.js';
 import { cam } from './camera.js';
 import { polyWorld, vadd, vdist, vmul, vsub } from './snap.js';
-
-/** @type {((text: string, fontSize: number) => { w: number, h: number })|null} */
-let textBlock = null;
-
-/**
- * How a text object measures. `desk/text` owns the answer; this file only
- * needs the box.
- * @param {(text: string, fontSize: number) => { w: number, h: number }} fn
- */
-export function bindTextMetrics(fn) {
-  textBlock = fn;
-}
+import { textBlock } from './text.js';
 
 /**
  * The box an object fills, in world coordinates.
@@ -44,7 +31,7 @@ export function getBounds(o) {
     for (const p of o.points) { minX = Math.min(minX, p.x); minY = Math.min(minY, p.y); maxX = Math.max(maxX, p.x); maxY = Math.max(maxY, p.y); }
     return { x: minX - 5, y: minY - 5, w: Math.max(14, maxX - minX + 10), h: Math.max(14, maxY - minY + 10) };
   }
-  if (o.type === 'text') { const tb = textBlock ? textBlock(o.text, o.fontSize || 19) : { w: 0, h: 0 }; return { x: o.x, y: o.y, w: tb.w, h: tb.h }; }
+  if (o.type === 'text') { const tb = textBlock(o.text, o.fontSize || 19); return { x: o.x, y: o.y, w: tb.w, h: tb.h }; }
   if (o.type === 'gpt') return { x: o.x - 6, y: o.y - 6, w: 12, h: 12 };
   if (o.type === 'angleArc') { const r = o.r || 1; return { x: o.x - r, y: o.y - r, w: 2 * r, h: 2 * r }; }
   return { x: Math.min(o.x, o.x + o.w), y: Math.min(o.y, o.y + o.h), w: Math.abs(o.w), h: Math.abs(o.h) };

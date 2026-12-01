@@ -298,6 +298,15 @@ stopCounting();
 camera.panBy(1, 1);
 expect('a listener that stopped is not called again', moves === before);
 
+// maths in text: the cheap test that decides whether a line is parsed at all
+const dtext = await import(pathToFileURL(join(root, 'src/desk/text.js')).href);
+expect('a line with maths in it is parsed',
+  ['x^2', 'sqrt(3)', '(a+b)/(c)', 'pi r^2', 'x <= 3', '45 deg', 'a -> b']
+    .every((l) => dtext.MATH_TRIGGER.test(l)));
+expect('plain prose is left alone',
+  ['so the answer is 42', 'check this later', 'two apples and three pears']
+    .every((l) => !dtext.MATH_TRIGGER.test(l)));
+
 expect('the profiles pass their own checks', profiles.validate().ok);
 expect('NUET is 60 questions', profiles.totalQuestions(profiles.NUET) === 60);
 expect('NUET has no negative marking', profiles.NUET.negativeMarking === false);
