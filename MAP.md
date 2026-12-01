@@ -1,9 +1,10 @@
 # MAP.md — where every piece of `app.js` goes
 
-Written for `ARCHITECTURE.md` section 6 step 4. **Nothing has been moved.**
-This is the plan to argue with before any code moves.
+Written for `ARCHITECTURE.md` section 6 step 4, and kept up to date as the moves
+land: it lists what is **still in `app.js`**. A module that has left is in
+"What has already moved out" below and nowhere else.
 
-`app.js` is one IIFE of 4771 lines: **286 top-level functions** and **227 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them is below.
+At step 4 `app.js` was one IIFE of 4771 lines: **286 top-level functions** and **227 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them was below. It is 4746 lines now, and the tables shrink as the moves land.
 
 Rules this follows, from section 0: one move per commit, no behaviour change,
 tools never call each other (they go through World and You).
@@ -31,9 +32,9 @@ any of them into an existing module, say which:
 - **`ui/feel`** — not in the layout. The squash/pop/crumble animations.
 - **`ui/timer`** — not in the layout. The timer is a tool of its own and the room syncs it.
 - **`ui/cursors`** — not in the layout. The cursor styles everyone picked and liked.
-- **`ui/reactions`** — not in the layout. Your call on the review: the reaction picker and the quick-slot editor are used alone, not only in a room.
+- **`ui/reactions`** — not in the layout. Decided: the reaction picker, the quick-slot editor and the solo celebrations are used alone, not only in a room; `features/room` plugs its sticker tab into this one when a room is joined.
 - **`features/photos`** — not in the layout. Your call on the review: pasted photos are not Desmos calculator logic.
-- **`you/answer`** — not in the layout, and you did not name it. You said keep `picked` with `answerState`; this is where they went. `you/log` would do instead — say which.
+- **`you/answer` — dropped. Decided: `picked` and `answerState` live in `you/log`.** There is no separate answer file. The log is the only place that holds what he chose and whether it was right, so the table below has them.
 
 ### Two notes on the result
 
@@ -67,13 +68,13 @@ to load lazily, which is the whole point of `features/`.
 This is not in the tables because there is nothing to name. It is a rule for the
 moves, and the thing most likely to go wrong in them.
 
-- **One thing to settle: the sticker picker.** You put the reaction picker in
-  `ui/reactions` because it is used alone, and stickers in `features/room`. But
-  the sticker grid is part of that same picker, so as written, picking a sticker
-  while solo would reach into a module that only loads in a room. Either stickers
-  come out to `ui/reactions` with the rest of the picker and only the *sending*
-  stays in `features/room`, or stickers really are room-only and the picker hides
-  them when alone. Your call.
+- **Settled: the sticker picker is a plug-in tab.** `ui/reactions` owns the
+  picker, the quick slots and the solo celebrations, and it loads whether or not
+  he is in a room. It knows nothing about Telegram. The sticker tab is registered
+  into it by the lazy `features/room` when a room is joined
+  (`reactions.addTab({ id, label, render, send })`) and removed when he leaves, so
+  solo never reaches into room-only code and the picker has no `if (room)` in it.
+  Everything under TELEGRAM STICKERS below stays in `features/room`.
 
 ### The three hard parts
 
@@ -101,6 +102,13 @@ Three modules have left and are not below any more:
   clientId (now with initIdentity and setClientId) and peerId
 - `src/core/settings.js` — DEFAULT_SETTINGS, settings, loadSettings and
   saveSettings, now with initSettings, resetSettings and onSettingsSaved
+- `src/world/catalog.js` — QUESTIONS, ALL_CARDS, NEW_CARDS, FORMULAS, CARD_BY_ID,
+  TOPIC_ORDER, resolveCardIds and cardById, now as one `buildCatalog(banks)`.
+  The banks are handed in, not read from `window`, so Node runs it as the browser does.
+- `src/world/migrations.js` — CARD_MAP_OLD and the old-id → new-id resolution.
+- `src/world/nuet.js` — NUET_SECTIONS, nuetDb, nuetAll, nuetPut, nuetDel, nuetToQ
+  and loadNuetQuestions (now `loadNuetQuestions(questions)`). The #nuetModal flow
+  stayed in `app.js`: it is UI, and it goes at step 11.
 
 `core/errors`, `core/version` and `core/flags` are named in step 6 but do not
 exist in `app.js`, so there is nothing to move into them and no file was made.
@@ -114,7 +122,8 @@ appears below.
 
 ## The map
 
-`fn` = function, `let`/`const`/`var` = top-level binding. Line numbers are current `app.js`.
+`fn` = function, `let`/`const`/`var` = top-level binding. Line numbers were current when the
+section was last touched; every move shifts them, so grep for the name rather than trust them.
 
 ### `core/sync` — 9
 
@@ -130,63 +139,52 @@ appears below.
 | `fn` | `initSupabase` | 142 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 | `fn` | `syncProfileToSupabase` | 181 | SUPABASE CLIENT & LIVE MULTIPLAYER |
 
-### `world/catalog` — 9
+### `world/catalog` — 3
+
+Most of this section has moved; see "What has already moved out" above. What is
+left is the open question (which one, and whether its body is loaded) and the
+handle to the card renderer.
 
 | | name | line | now in |
 |---|---|---|---|
-| `const` | `QUESTIONS` | 14 | (before any section) |
-| `const` | `ALL_CARDS` | 17 | (before any section) |
-| `const` | `TOPIC_ORDER` | 19 | (before any section) |
-| `const` | `NEW_CARDS` | 20 | (before any section) |
-| `const` | `FORMULAS` | 21 | (before any section) |
-| `const` | `CARD_BY_ID` | 30 | (before any section) |
-| `const` | `CK` | 44 | (before any section) |
-| `let` | `currentIndex` | 48 | STATE |
-| `let` | `hasLoadedCurrentQ` | 69 | STATE |
+| `const` | `CK` | 28 | (before any section) |
+| `let` | `currentIndex` | 32 | STATE |
+| `let` | `hasLoadedCurrentQ` | 53 | STATE |
 
-### `world/objects` — 18
+### `world/objects` — 8
 
 | | name | line | now in |
 |---|---|---|---|
-| `const` | `resolveCardIds` | 33 | (before any section) |
-| `const` | `cardById` | 34 | (before any section) |
-| `const` | `cardApi` | 45 | (before any section) |
-| `fn` | `currentQ` | 821 | QUESTION LOADING & SWITCHING |
-| `fn` | `switchQuestion` | 823 | QUESTION LOADING & SWITCHING |
-| `fn` | `updateStarUI` | 904 | QUESTION LOADING & SWITCHING |
-| `fn` | `setAnswer` | 937 | QUESTION LOADING & SWITCHING |
-| `let` | `gridSendTimer` | 942 | QUESTION LOADING & SWITCHING |
-| `const` | `NUET_SECTIONS` | 3428 | NUET BANK |
-| `fn` | `nuetDb` | 3429 | NUET BANK |
-| `fn` | `nuetAll` | 3430 | NUET BANK |
-| `fn` | `nuetPut` | 3431 | NUET BANK |
-| `fn` | `nuetDel` | 3432 | NUET BANK |
-| `fn` | `nuetToQ` | 3433 | NUET BANK |
-| `fn` | `loadNuetQuestions` | 3434 | NUET BANK |
-| `fn` | `photoToJpeg` | 3438 | NUET BANK |
-| `let` | `formulaTopic` | 3519 | NUET BANK |
-| `fn` | `filterCards` | 3520 | NUET BANK |
+| `const` | `cardApi` | 29 | (before any section) |
+| `fn` | `currentQ` | 805 | QUESTION LOADING & SWITCHING |
+| `fn` | `switchQuestion` | 807 | QUESTION LOADING & SWITCHING |
+| `fn` | `updateStarUI` | 888 | QUESTION LOADING & SWITCHING |
+| `fn` | `setAnswer` | 921 | QUESTION LOADING & SWITCHING |
+| `let` | `gridSendTimer` | 926 | QUESTION LOADING & SWITCHING |
+| `let` | `formulaTopic` | 3494 | NUET BANK |
+| `fn` | `filterCards` | 3495 | NUET BANK |
 
-### `world/migrations` — 1
+`switchQuestion` and `updateStarUI` are most of a screen, not world logic. They
+are listed here because they own the open question; when `desk/` and `ui/` exist
+(steps 8 and 11) what stays in `world/objects` is the part that picks the
+question, and the part that paints it goes with the screen that paints it.
 
-| | name | line | now in |
-|---|---|---|---|
-| `const` | `CARD_MAP_OLD` | 18 | (before any section) |
+### `world/migrations` — 0
 
-### `you/log` — 3
+CARD_MAP_OLD has moved to `src/world/migrations.js`. Nothing is left in `app.js`.
 
-| | name | line | now in |
-|---|---|---|---|
-| `let` | `progress` | 71 | STATE |
-| `let` | `missedThisVisit` | 951 | QUESTION LOADING & SWITCHING |
-| `fn` | `recordAnswer` | 952 | QUESTION LOADING & SWITCHING |
-
-### `you/answer` — 2
+### `you/log` — 5
 
 | | name | line | now in |
 |---|---|---|---|
 | `let` | `picked` | 60 | STATE |
+| `let` | `progress` | 71 | STATE |
 | `let` | `answerState` | 918 | QUESTION LOADING & SWITCHING |
+| `let` | `missedThisVisit` | 951 | QUESTION LOADING & SWITCHING |
+| `fn` | `recordAnswer` | 952 | QUESTION LOADING & SWITCHING |
+
+`src/you/log.js` already holds the contract (the verbs, `validate`, `isPanicFill`,
+`countsTowardModels`). These five are the live state that moves into it.
 
 ### `desk/board` — 5
 
@@ -627,10 +625,11 @@ appears below.
 | `fn` | `renderPhotos` | 3631 | PHOTOS + SOLO MODE |
 | `fn` | `handlePastedFile` | 3660 | PHOTOS + SOLO MODE |
 
-### `features/ingest` — 6
+### `features/ingest` — 7
 
 | | name | line | now in |
 |---|---|---|---|
+| `fn` | `photoToJpeg` | 3413 | NUET BANK |
 | `const` | `nuetUI` | 3443 | NUET BANK |
 | `fn` | `nuetRender` | 3444 | NUET BANK |
 | `fn` | `nuetAnswer` | 3451 | NUET BANK |

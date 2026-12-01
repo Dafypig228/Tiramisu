@@ -6,6 +6,23 @@ Owner: **Adil** (GitHub Dafypig228). Repo: `satwhiteboard`. Plain JS, GitHub Pag
 
 ---
 
+## 0. Context & reading rules
+
+Adil shouldn't have to say this every session.
+
+**Big files: grep, then read a slice.** `app.js` (~4.7k lines), `index.html` (~1k), `ARCHITECTURE.md`, `MAP.md`. Find the section or the symbol first (`grep -n`), then read it with an offset and a limit. Never read one of them whole unless the task really is the whole file.
+
+**Catching up at the start of a session**, without being asked:
+1. `git log --oneline v29-baseline..HEAD` — every move so far, newest first.
+2. The current step in `ARCHITECTURE.md` §6 only, not all twelve.
+3. The section of `MAP.md` for the module being moved, not the whole map.
+
+That's enough. Don't re-read the vision or re-derive the plan.
+
+**On compaction, keep:** the active §6 step and what's left in it, the latest commit, the decisions still open, and whether the checks and the by-hand test pass last ran clean.
+
+---
+
 ## 1. What Tiramisu is
 
 An exam-prep **desk**: a whiteboard where he solves with ink, sitting on top of **one growing world of everything he has uploaded**, with real exam mechanics around it.
@@ -104,6 +121,8 @@ The full list with reasons lives in the chat history he keeps (`chat.md`, outsid
 - `ARCHITECTURE.md` — the ten situations, World / You / Desk / Tools, the five mechanisms (M1–M5), the five data decisions (D1–D5), the ink model, the ingest spec per format with measured results, the contracts, and the `app.js` split.
 - `tools/bench/` — the 43-case RU/KZ people-linking benchmark (local only) and `score.mjs`. Any AI model used at upload must pass it.
 - `tools/check_cards.js` — card checks.
-- `MAP.md` — written at the start of the split (function → module). Doesn't exist until then.
+- `MAP.md` — the split map (function → module). It lists what is **still** in `app.js`, so a module that has moved out is not in it any more.
 
-**Status (30 Nov 2026):** architecture written and tested against real files (TSA 2016, his SAT circles export, a Kazakh history test, a portrait deck, a history PDF). Next: the `app.js` split, starting with `ARCHITECTURE.md` §6 step 1.
+**Status (1 Dec 2026):** the split is running. Steps 1–6 are done (leftovers deleted, the Supabase fix live, `MAP.md`
+written, the contracts and `tools/check.mjs` in CI, the leaf code in `core/`). Step 7 moved the banks behind
+`world/catalog.js` and the device-local NUET bank behind `world/nuet.js`. Next: §6 step 8, the Desk behind the board API.

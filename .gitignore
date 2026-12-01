@@ -12,3 +12,6 @@ Claude outputs/
 
 # Benchmark data contains text from his test files: local only
 tools/bench/*.json
+
+# local agent / editor config, not part of the site
+.claude/
