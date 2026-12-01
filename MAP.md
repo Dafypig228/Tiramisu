@@ -4,7 +4,7 @@ Written for `ARCHITECTURE.md` section 6 step 4, and kept up to date as the moves
 land: it lists what is **still in `app.js`**. A module that has left is in
 "What has already moved out" below and nowhere else.
 
-At step 4 `app.js` was one IIFE of 4771 lines: **286 top-level functions** and **227 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them was below. It is 4746 lines now, and the tables shrink as the moves land.
+At step 4 `app.js` was one IIFE of 4771 lines: **286 top-level functions** and **227 top-level `let`/`const`/`var`**, in 35 commented sections. Every one of them was below. It is 4531 lines now, and the tables shrink as the moves land.
 
 Rules this follows, from section 0: one move per commit, no behaviour change,
 tools never call each other (they go through World and You).
@@ -109,6 +109,12 @@ Three modules have left and are not below any more:
 - `src/world/nuet.js` — NUET_SECTIONS, nuetDb, nuetAll, nuetPut, nuetDel, nuetToQ
   and loadNuetQuestions (now `loadNuetQuestions(questions)`). The #nuetModal flow
   stayed in `app.js`: it is UI, and it goes at step 11.
+- `src/desk/snap.js` — the whole SMART SNAP block. The three functions that read
+  `objects`, `cam.z`, `snapToGrid` and `getBounds` take a `world` argument now;
+  app.js passes `snapWorld()`.
+- `src/desk/board.js` — `objects`, as a `const` array that is never replaced,
+  with `setObjects` and `keepObjects`. The eighteen places that reassigned it
+  call those instead.
 
 `core/errors`, `core/version` and `core/flags` are named in step 6 but do not
 exist in `app.js`, so there is nothing to move into them and no file was made.
@@ -186,15 +192,17 @@ CARD_MAP_OLD has moved to `src/world/migrations.js`. Nothing is left in `app.js`
 `src/you/log.js` already holds the contract (the verbs, `validate`, `isPanicFill`,
 `countsTowardModels`). These five are the live state that moves into it.
 
-### `desk/board` — 5
+### `desk/board` — 4
+
+`objects` has moved; see "What has already moved out". Save and load are what
+is left to go in, and they are the ones that decide what `BoardApi.open()` is.
 
 | | name | line | now in |
 |---|---|---|---|
-| `fn` | `homeCam` | 49 | STATE |
-| `let` | `objects` | 54 | STATE |
-| `fn` | `workspaceKey` | 3752 | SAVE / LOAD / PACK |
-| `fn` | `saveWorkspace` | 3755 | SAVE / LOAD / PACK |
-| `fn` | `loadWorkspace` | 3762 | SAVE / LOAD / PACK |
+| `fn` | `homeCam` | 35 | STATE |
+| `fn` | `workspaceKey` | 3512 | SAVE / LOAD / PACK |
+| `fn` | `saveWorkspace` | 3515 | SAVE / LOAD / PACK |
+| `fn` | `loadWorkspace` | 3522 | SAVE / LOAD / PACK |
 
 ### `desk/canvas` — 30
 
@@ -323,33 +331,11 @@ CARD_MAP_OLD has moved to `src/world/migrations.js`. Nothing is left in `app.js`
 | `var` | `selBar` | 2020 | LASSO / MULTI-SELECT |
 | `fn` | `placeSelBar` | 2024 | LASSO / MULTI-SELECT |
 
-### `desk/snap` — 23
+### `desk/snap` — 0
 
-| | name | line | now in |
-|---|---|---|---|
-| `const` | `SNAP_ANG` | 1337 | SMART SNAP |
-| `const` | `vsub` | 1338 | SMART SNAP |
-| `const` | `vadd` | 1338 | SMART SNAP |
-| `const` | `vmul` | 1338 | SMART SNAP |
-| `const` | `vlen` | 1339 | SMART SNAP |
-| `const` | `vdist` | 1339 | SMART SNAP |
-| `const` | `vrot` | 1340 | SMART SNAP |
-| `fn` | `angAt` | 1341 | SMART SNAP |
-| `fn` | `dirDiff` | 1342 | SMART SNAP |
-| `fn` | `axisTurn` | 1343 | SMART SNAP |
-| `fn` | `rotAll` | 1347 | SMART SNAP |
-| `fn` | `centroid` | 1348 | SMART SNAP |
-| `fn` | `resample` | 1349 | SMART SNAP |
-| `fn` | `findCorners` | 1362 | SMART SNAP |
-| `fn` | `straightRatio` | 1386 | SMART SNAP |
-| `fn` | `snapMagnets` | 1391 | SMART SNAP |
-| `fn` | `nearestMagnet` | 1404 | SMART SNAP |
-| `fn` | `stickVertices` | 1405 | SMART SNAP |
-| `fn` | `regularTriangle` | 1413 | SMART SNAP |
-| `fn` | `regularQuad` | 1445 | SMART SNAP |
-| `fn` | `makePoly` | 1486 | SMART SNAP |
-| `fn` | `polyWorld` | 1493 | SMART SNAP |
-| `fn` | `trySnap` | 1506 | SMART SNAP |
+All of it is `src/desk/snap.js` now. `drawPoly` came out of the same block but
+is listed under `desk/strokes`, where it still is: it paints, so it goes with
+the renderer.
 
 ### `desk/text` — 44
 
