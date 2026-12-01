@@ -167,6 +167,17 @@ expect('page_norm points outside the page are caught',
 expect('a cover on a PDF page passes',
   board.validate({ masks: [{ id: 'm1', kind: 'cover', surface: 'page_norm', box: [0.1, 0.1, 0.4, 0.2], lifted: false }] }).ok);
 
+// the live board: one array, changed in place, never replaced
+const live = board.objects;
+board.setObjects([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+expect('setObjects fills the board without replacing the array',
+  board.objects === live && live.length === 3 && live[2].id === 'c');
+board.keepObjects((o) => o.id !== 'b');
+expect('keepObjects drops what fails and keeps the order',
+  board.objects === live && live.map((o) => o.id).join('') === 'ac');
+board.setObjects(null);
+expect('setObjects with nothing empties the board', board.objects === live && live.length === 0);
+
 expect('the profiles pass their own checks', profiles.validate().ok);
 expect('NUET is 60 questions', profiles.totalQuestions(profiles.NUET) === 60);
 expect('NUET has no negative marking', profiles.NUET.negativeMarking === false);

@@ -1,6 +1,7 @@
 import { idbGet, idbSet } from './src/core/db.js';
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
 import { initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
+import { keepObjects, objects, setObjects } from './src/desk/board.js';
 import { polyWorld, trySnap, vadd, vdist, vmul, vsub } from './src/desk/snap.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/world/nuet.js';
@@ -36,7 +37,6 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   }
   let cam = homeCam();
   let diagramScale = 1;
-  let objects = [];
   let boardWidgets = [];
   let desmosPhotos = [];
   let desmosCalc = null;
@@ -239,7 +239,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   function clearBoardMemory() {
     hasLoadedCurrentQ = false;
     closeUndo();
-    objects = [];
+    setObjects([]);
     boardWidgets = [];
     desmosPhotos = [];
     savedDesmosState = null;
@@ -281,7 +281,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     return { up, del };
   }
   function applyBoardOps(p) {
-    (p.objDel || []).forEach(id => { noteRemote(id); objects = objects.filter(o => o.id !== id); syncedObjs.delete(id); if (selectedId === id) selectedId = null; });
+    (p.objDel || []).forEach(id => { noteRemote(id); keepObjects(o => o.id !== id); syncedObjs.delete(id); if (selectedId === id) selectedId = null; });
     (p.objUp || []).forEach(o => mergeRemoteObject(o));
     if ((p.wUp && p.wUp.length) || (p.wDel && p.wDel.length)) {
       let list = boardWidgets.filter(w => !(p.wDel || []).includes(w.id)).map(w => ({ ...w }));
@@ -662,7 +662,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
           if (idx !== -1) await switchQuestion(idx, true);
         }
         closeUndo();
-        objects = payload.objects || [];
+        setObjects(payload.objects || []);
         // keep what I'm drawing right now
         if (pState && pState.obj && pState.obj.id && !objects.some(o => o.id === pState.obj.id)) objects.push(pState.obj);
         diagramScale = payload.diagramScale || 1;
@@ -748,7 +748,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     const remoteWidgets = Array.isArray(r.board_widgets) ? r.board_widgets : [];
     if (remoteObjs.length || remoteWidgets.length || r.desmos_state) {
       closeUndo();
-      objects = remoteObjs;
+      setObjects(remoteObjs);
       diagramScale = Number(r.diagram_scale) || 1;
       applyRemoteWidgets(remoteWidgets, r.desmos_state || null);
       await saveWorkspace();
@@ -874,7 +874,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     document.querySelectorAll('.board-widget').forEach(w => w.remove());
     if (desmosCalc) desmosCalc = null;
     closeUndo();
-    objects = []; boardWidgets = []; desmosPhotos = []; savedDesmosState = null; diagramScale = 1;
+    setObjects([]); boardWidgets = []; desmosPhotos = []; savedDesmosState = null; diagramScale = 1;
     clearSel();
 
     if (!fromRemote || forceReload) await loadWorkspace();
@@ -1773,7 +1773,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   function duplicateSel() { const l = selObjs(); if (l.length) pasteObjs(l, 24 / cam.z, 24 / cam.z); }
   function deleteSel() {
     const ids = selObjs().map(o => o.id); if (!ids.length) return;
-    pushUndo(); objects = objects.filter(o => !ids.includes(o.id)); clearSel();
+    pushUndo(); keepObjects(o => !ids.includes(o.id)); clearSel();
     renderBoard(); saveWorkspace(); broadcastBoard();
   }
   function copySel() {
@@ -2003,7 +2003,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     if (tool === 'eraser') {
       const hit = hitTest(pt, isMine, true);
       pushUndo();
-      if (hit) { objects = objects.filter(o => o.id !== hit.id); renderBoard(); saveWorkspace(); broadcastBoard(); }
+      if (hit) { keepObjects(o => o.id !== hit.id); renderBoard(); saveWorkspace(); broadcastBoard(); }
       else eraseHint(pt);
       pState = { mode: 'erase' }; return;
     }
@@ -2079,7 +2079,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       return;
     }
     if (pState.mode === 'pan') { cam.x = e.clientX - pState.sx; cam.y = e.clientY - pState.sy; applyCamera(); }
-    else if (pState.mode === 'erase') { const hit = hitTest(pt, isMine, true); if (hit) { objects = objects.filter(o => o.id !== hit.id); renderBoard(); } else eraseHint(pt); }
+    else if (pState.mode === 'erase') { const hit = hitTest(pt, isMine, true); if (hit) { keepObjects(o => o.id !== hit.id); renderBoard(); } else eraseHint(pt); }
     else if (pState.mode === 'stroke' && !pState.snapped) {
       pState.obj.points.push(pt); pState.t = Date.now(); clearTimeout(pState.timer);
       if (roomChannel && Date.now() - (pState.t0 || 0) > 180 && Date.now() - lastLiveStrokeSend > 65) {
@@ -2208,7 +2208,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     clearTimeout(pState.timer);
     if ((pState.mode === 'stroke' || pState.mode === 'shape') && pState.obj) {
       const dead = pState.obj;
-      objects = objects.filter(o => o !== dead && o.id !== dead.id);
+      keepObjects(o => o !== dead && o.id !== dead.id);
       if (window.__tiramisuFeel) inkSeen.delete(dead.id);
       undoOpen = null;
       if (roomChannel) broadcastBoard(); // peers may have received part of it
@@ -2419,7 +2419,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   document.getElementById('pinDoneBtn').onclick = () => {
     const pin = pinMenuFor; pinMenu.classList.remove('show');
     if (!pin) return;
-    pushUndo(); objects = objects.filter(o => o.id !== pin.id);
+    pushUndo(); keepObjects(o => o.id !== pin.id);
     renderBoard(); saveWorkspace(); broadcastBoard();
     sendReaction({ x: pin.x, y: pin.y }, '✅');
   };
@@ -2712,7 +2712,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     const ed = editingObj;
     closeText();
     if (ed) {
-      if (!val.trim()) { pushUndo(); objects = objects.filter(o => o !== ed); }
+      if (!val.trim()) { pushUndo(); keepObjects(o => o !== ed); }
       else if (val !== ed.text || textFont !== ed.fontSize) { pushUndo(); ed.text = val; ed.fontSize = textFont; }
       else { renderBoard(); return; }
     } else {
@@ -2753,7 +2753,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
 
   document.getElementById('clearAllBtn').onclick = () => {
     if (!objects.length) return;
-    pushUndo(); objects = []; selectedId = null; renderBoard(); saveWorkspace(); broadcastBoard();
+    pushUndo(); setObjects([]); selectedId = null; renderBoard(); saveWorkspace(); broadcastBoard();
   };
 
   /* ==================== DESMOS COMPOSITE SNAPSHOT (EQUATIONS + GRAPH!) ==================== */
@@ -3525,7 +3525,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       d = await idbGet('q_' + currentQ().id); // keep any legacy local drawings
     }
     if (d) {
-      objects = d.objects || []; desmosPhotos = d.desmosPhotos || []; savedDesmosState = d.savedDesmosState || null;
+      setObjects(d.objects || []); desmosPhotos = d.desmosPhotos || []; savedDesmosState = d.savedDesmosState || null;
       diagramScale = d.diagramScale || 1; boardWidgets = d.boardWidgets || [];
       boardWidgets.forEach(wd => { if (wd.kind === 'desmos') spawnDesmosOnBoard(wd); else renderBoardWidget(wd); });
       if (d.customDiagramImg) {
@@ -3549,7 +3549,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       try {
         const d = JSON.parse(ev.target.result);
         document.querySelectorAll('.board-widget').forEach(w => w.remove());
-        objects = d.objects || []; desmosPhotos = d.desmosPhotos || []; savedDesmosState = d.savedDesmosState || null; boardWidgets = d.boardWidgets || [];
+        setObjects(d.objects || []); desmosPhotos = d.desmosPhotos || []; savedDesmosState = d.savedDesmosState || null; boardWidgets = d.boardWidgets || [];
         boardWidgets.forEach(wd => { if (wd.kind === 'desmos') spawnDesmosOnBoard(wd); else renderBoardWidget(wd); });
         renderPhotos(); renderBoard(); await saveWorkspace(); toast('Pack imported');
       } catch { toast('Bad pack file'); }
@@ -3905,7 +3905,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   $('clearMineBtn').onclick = () => {
     const mine = objects.filter(o => o.own === clientId);
     if (!mine.length) { toast('You have no ink on this question'); return; }
-    pushUndo(); objects = objects.filter(o => o.own !== clientId); selectedId = null; renderBoard(); saveWorkspace(); broadcastBoard();
+    pushUndo(); keepObjects(o => o.own !== clientId); selectedId = null; renderBoard(); saveWorkspace(); broadcastBoard();
   };
   function confirmBox(title, text, okLabel, fn) {
     $('confirmTitle').textContent = title; $('confirmText').textContent = text; $('confirmOk').textContent = okLabel;
@@ -3918,7 +3918,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   $('clearAllBtn').onclick = () => {
     if (!objects.length) { toast('The board is already empty'); return; }
     confirmBox('Clear the whole board?', "Everyone's ink, text and shapes on this question. You can undo it.", 'Clear all', () => {
-      pushUndo(); objects = []; selectedId = null; renderBoard(); saveWorkspace(); broadcastBoard();
+      pushUndo(); setObjects([]); selectedId = null; renderBoard(); saveWorkspace(); broadcastBoard();
     });
   };
 
@@ -4322,7 +4322,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     if (!mine.length && !others.length) return false;
     inkSeen.delete(s.id); // the scribble itself just disappears; what it covered crumbles
     const gone = new Set(mine.map(o => o.id).concat(s.id));
-    objects = objects.filter(o => !gone.has(o.id));
+    keepObjects(o => !gone.has(o.id));
     if (others.length && !mine.length) {
       const who = Object.values(people).find(p => p.cid === others[0].own);
       toast(`That's ${who ? who.name + "'s" : "someone else's"} ink. Scribbling only erases yours.`);

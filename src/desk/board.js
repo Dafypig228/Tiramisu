@@ -199,3 +199,49 @@ export function validate(board) {
   }
   return { ok: problems.length === 0, problems };
 }
+
+/* ------------------------------------------------------------------ *
+ * The live board.
+ *
+ * Section 6 step 8. Everything above is the contract; this is the one
+ * piece of state it describes that has actually moved: the array of what
+ * is on the board.
+ *
+ * It is a `const` that is never replaced. It used to be a `let` in app.js
+ * that eighteen places reassigned — the room overwriting it from a
+ * snapshot, the eraser filtering it, load and import replacing it — and
+ * while it could be reassigned, nothing could hold on to it, so no part of
+ * the Desk could be moved out without carrying app.js with it.
+ *
+ * Now the board owns it: `setObjects` and `keepObjects` change its
+ * contents in place, so a module that imports `objects` always sees the
+ * board as it is now.
+ *
+ * It is still the raw array app.js draws from, not the read-only view
+ * `BoardApi.strokes()` describes, and the objects in it are still today's
+ * shape, not `Stroke`. Those are the next moves, not this one.
+ * ------------------------------------------------------------------ */
+
+/** What is on the board right now. Mutated in place; never reassigned. */
+export const objects = [];
+
+/**
+ * Replace everything on the board.
+ * @param {Object[]} next  Copied in; the caller's array is not kept.
+ */
+export function setObjects(next) {
+  objects.length = 0;
+  if (!Array.isArray(next)) return;
+  for (let i = 0; i < next.length; i++) objects.push(next[i]);
+}
+
+/**
+ * Keep the objects that pass, drop the rest. The erasers, the room's
+ * deletes and "clear my ink" are all this.
+ * @param {(o: Object, i: number) => boolean} pred
+ */
+export function keepObjects(pred) {
+  let w = 0;
+  for (let i = 0; i < objects.length; i++) if (pred(objects[i], i)) objects[w++] = objects[i];
+  objects.length = w;
+}
