@@ -1,6 +1,8 @@
 import { idbGet, idbSet } from './src/core/db.js';
+import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
 
 (function () {
+  initIdentity();   // who he is, before anything reads it
   const QUESTIONS = window.SAT_QUESTIONS || [];
   // Cards: only the new (v2) cards are shown. Old card ids are mapped to their replacements,
   // so question links and cards already pinned on a board keep working.
@@ -91,34 +93,6 @@ import { idbGet, idbSet } from './src/core/db.js';
     if (typeof paintKeyHints === 'function') paintKeyHints();
     syncProfileToSupabase();
   }
-
-  /* ==================== HELPERS ==================== */
-  function toast(msg) {
-    const t = document.getElementById('toast');
-    t.textContent = msg; t.classList.add('show');
-    clearTimeout(t._id); t._id = setTimeout(() => t.classList.remove('show'), 2200);
-  }
-  const mathWaiting = new Set();
-  function renderMath(el) {
-    if (!el) return;
-    if (!window.renderMathInElement) {
-      mathWaiting.add(el);
-      if (window.__libsReady && !renderMath._hooked) { renderMath._hooked = true; window.__libsReady.then(() => { const els = [...mathWaiting]; mathWaiting.clear(); els.forEach(e => { if (e.isConnected && window.renderMathInElement) renderMath(e); }); }); }
-      return;
-    }
-    {
-      window.renderMathInElement(el, {
-        delimiters: [{ left: '$$', right: '$$', display: true }, { left: '$', right: '$', display: false }],
-        throwOnError: false
-      });
-    }
-  }
-  let clientId = localStorage.getItem('sat_wb_cid') || (() => {
-    const id = 'u_' + Math.random().toString(36).slice(2, 10);
-    localStorage.setItem('sat_wb_cid', id);
-    return id;
-  })();
-  const peerId = 'p_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
 
   /* ==================== STATE ==================== */
   let currentIndex = 0;
@@ -228,10 +202,10 @@ import { idbGet, idbSet } from './src/core/db.js';
       const oldCid = clientId;
       const { data: sess } = await sb.auth.getSession();
       if (sess && sess.session && sess.session.user) {
-        clientId = sess.session.user.id;
+        setClientId(sess.session.user.id);
       } else {
         const { data: anonData, error: anonErr } = await sb.auth.signInAnonymously().catch((e) => ({ data: null, error: e }));
-        if (anonData && anonData.user) clientId = anonData.user.id;
+        if (anonData && anonData.user) setClientId(anonData.user.id);
         else {
           console.warn('Anonymous sign-in failed:', anonErr && anonErr.message);
           document.getElementById('sbStatusText').textContent = 'Live sync only — rooms won\'t be saved (enable Anonymous sign-ins in Supabase Auth)';
@@ -992,7 +966,6 @@ import { idbGet, idbSet } from './src/core/db.js';
 
   // Shared answer: a picked letter (gray), and after Check green/red, show on everyone's question card.
   let answerState = null; // { qid, pick, val, result: 'correct' | 'wrong' | null, by, byPeer }
-  const escHtml = (t) => String(t || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   function paintAnswer() {
     const q = currentQ();
     const st = answerState && answerState.qid === q.id ? answerState : null;
@@ -4059,9 +4032,7 @@ import { idbGet, idbSet } from './src/core/db.js';
     }
   });
     /* ==================== TIRAMISU: people, ink ownership, picker, timer, follow, settings ==================== */
-  const $ = (id) => document.getElementById(id);
   const PEOPLE_COLORS = ['#3D6BE0', '#F08A24', '#8E5BE8', '#E2559B', '#1C9AA0', '#7A4B32', '#5A8F2E'];
-  const initial = (n) => (String(n || '?').trim()[0] || '?').toUpperCase();
   const people = {}; // cid -> { cid, pid, name, color, t, x, y, presence }
   function myColor() { return settings.myColor || PEOPLE_COLORS[0]; }
   function applyMyColorVars() {
@@ -4400,12 +4371,6 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     const p = Object.values(peers).find(x => x.sender === cid) || peers[cid];
     if (!p || !Number.isFinite(p.wx)) { toast('Wait until they move their cursor'); return; }
     applyView({ cx: p.wx, cy: p.wy, z: cam.z });
-  }
-  function toastAction(msg, label, fn, ms = 6000) {
-    const t = $('toast');
-    t.innerHTML = `${escHtml(msg)}<button class="tbtn tb bordered">${escHtml(label)}</button>`;
-    t.querySelector('button').onclick = () => { t.classList.remove('show'); fn(); };
-    t.classList.add('show'); clearTimeout(t._id); t._id = setTimeout(() => t.classList.remove('show'), ms);
   }
   // ---- room events for all of the above ----
   function wireTiramisuRoom(ch) {
