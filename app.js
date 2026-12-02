@@ -4401,6 +4401,20 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     isStarred: () => !!(progress[currentQ().id] && progress[currentQ().id].starred),
     toggleStar: () => $('starQuestionBtn').click(),
     copyFigure: (at) => copyQuestionFigure(at),
+    // The ink written on the card goes where the card goes: the same move the selection uses, one undo step, saved and sent once at the end.
+    grabInk: (r) => {
+      const items = objects.filter(o => { let b; try { b = getBounds(o); } catch { return false; } const cx = b.x + b.w / 2, cy = b.y + b.h / 2; return cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h; })
+        .map(o => [o, JSON.parse(JSON.stringify(o))]);
+      let pushed = false, moved = false;
+      return {
+        move(dx, dy) {
+          if (!items.length || (!dx && !dy && !moved)) return;
+          if (!pushed) { pushUndo(); pushed = true; }
+          moved = true; items.forEach(([o, s]) => moveObjFrom(o, s, dx, dy)); renderBoard();
+        },
+        end() { if (!moved) return; closeUndo(); renderBoard(); saveWorkspace(); broadcastBoard(); },
+      };
+    },
     renderMath, toast,
   });
   /* END NUET */

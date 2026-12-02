@@ -49,43 +49,70 @@ export function areaOf(rects) {
 }
 
 /**
+ * What one stroke means over the options.
+ *
+ * A closed loop PICKS the option that holds the loop's centre, or whose letter
+ * badge (`rect.dot`) the loop encloses. So a loop round the letter, round the
+ * text or round the whole box all work. A loop much bigger than the option
+ * (taller than 2.2x or wider than 1.2x) picks nothing. A loose loop whose ends
+ * miss by up to 45% of its size still counts as closed.
+ *
+ * A fairly straight stroke CROSSES OUT the option it lies on: its middle is in
+ * the box, at least 60% of its length is inside (6px of slack), and it is long
+ * enough to be meant (`opts.minLen`, in the points' own units). Any direction;
+ * no share of the box width is needed, because a box is as wide as the card.
+ *
  * @param {Pt[]} pts
- * @param {OptRect[]} rects
+ * @param {OptRect[]} rects   each may carry `dot: {x, y}`, the centre of its letter badge
+ * @param {{minLen?: number}} [opts]
  * @returns {{l: string, kind: 'circle'|'slash'}|null}
  */
-export function classify(pts, rects) {
+export function classify(pts, rects, opts = {}) {
   if (pts.length < 4) return null;
+  const minLen = opts.minLen ?? 28;
   const { minx, miny, maxx, maxy, len } = strokeBox(pts);
   const bw = maxx - minx, bh = maxy - miny, big = Math.max(bw, bh);
   if (big < 18) return null;
   const a = pts[0], z = pts[pts.length - 1], gap = Math.hypot(a.x - z.x, a.y - z.y);
   const closed = gap < big * 0.45 && len > (bw + bh) * 1.4;
-  let best = null, bestScore = 0;
-  rects.forEach((rc) => {
-    const ix = Math.max(0, Math.min(maxx, rc.x + rc.w) - Math.max(minx, rc.x));
-    const iy = Math.max(0, Math.min(maxy, rc.y + rc.h) - Math.max(miny, rc.y));
-    const cov = (ix * iy) / (rc.w * rc.h);
-    if (closed) {
-      const cx = rc.x + rc.w / 2, cy = rc.y + rc.h / 2;
-      const inside = cx > minx && cx < maxx && cy > miny && cy < maxy;
-      const tooBig = bw > rc.w * 2.2;
-      if (inside && !tooBig && cov > bestScore) { best = { l: rc.l, kind: 'circle' }; bestScore = cov; }
-    }
-  });
-  if (best) return best;
+  if (closed) {
+    const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+    let best = null, bestScore = 0;
+    rects.forEach((rc) => {
+      if (bh > rc.h * 2.2 || bw > rc.w * 1.2) return;
+      const centreIn = cx >= rc.x && cx <= rc.x + rc.w && cy >= rc.y && cy <= rc.y + rc.h;
+      const dotIn = !!rc.dot && rc.dot.x > minx && rc.dot.x < maxx && rc.dot.y > miny && rc.dot.y < maxy;
+      if (!centreIn && !dotIn) return;
+      const ix = Math.max(0, Math.min(maxx, rc.x + rc.w) - Math.max(minx, rc.x));
+      const iy = Math.max(0, Math.min(maxy, rc.y + rc.h) - Math.max(miny, rc.y));
+      const score = (centreIn ? 10 : 0) + (dotIn ? 1 : 0) + (ix * iy) / (rc.w * rc.h);
+      if (score > bestScore) { best = { l: rc.l, kind: 'circle' }; bestScore = score; }
+    });
+    return best;
+  }
   const chord = Math.hypot(z.x - a.x, z.y - a.y);
-  if (closed || chord / len < 0.7) return null;
+  if (len < minLen || chord / len < 0.7) return null;
+  // the point half way along the stroke, and how much of the stroke lies inside each box
+  let acc = 0, mid = pts[0];
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    if (acc + d >= len / 2) { const t = d ? (len / 2 - acc) / d : 0; mid = { x: pts[i - 1].x + (pts[i].x - pts[i - 1].x) * t, y: pts[i - 1].y + (pts[i].y - pts[i - 1].y) * t }; break; }
+    acc += d;
+  }
   const dense = [];
   pts.forEach((p, i) => {
     if (!i) { dense.push(p); return; }
     const q = pts[i - 1], d = Math.hypot(p.x - q.x, p.y - q.y), n = Math.max(1, Math.ceil(d / 3));
     for (let t = 1; t <= n; t++) dense.push({ x: q.x + (p.x - q.x) * t / n, y: q.y + (p.y - q.y) * t / n });
   });
-  const step = len / Math.max(1, dense.length - 1);
+  const step = len / Math.max(1, dense.length - 1), pad = 6;
+  let best = null, bestScore = 0;
   rects.forEach((rc) => {
-    const pad = 6; let inside = 0;
-    dense.forEach((p) => { if (p.x > rc.x - pad && p.x < rc.x + rc.w + pad && p.y > rc.y - pad && p.y < rc.y + rc.h + pad) inside += step; });
-    if (inside >= rc.w * 0.35 && inside >= len * 0.3 && inside > bestScore) { best = { l: rc.l, kind: 'slash' }; bestScore = inside; }
+    const within = (p) => p.x > rc.x - pad && p.x < rc.x + rc.w + pad && p.y > rc.y - pad && p.y < rc.y + rc.h + pad;
+    if (!within(mid)) return;
+    let inside = 0;
+    dense.forEach((p) => { if (within(p)) inside += step; });
+    if (inside >= len * 0.6 && inside > bestScore) { best = { l: rc.l, kind: 'slash' }; bestScore = inside; }
   });
   return best;
 }

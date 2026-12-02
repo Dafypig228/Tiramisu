@@ -346,7 +346,7 @@ const c = (r) => JSON.stringify(r);
 expect('a loop round C picks C', c(marks.classify(loop(258, 35, 60, 50), row)) === c({ l: 'C', kind: 'circle' }));
 expect('a loop wider than two options picks nothing', marks.classify(loop(250, 35, 250, 50), row) === null);
 expect('a straight stroke through B crosses B out', c(marks.classify(line(120, 5, 190, 65), row)) === c({ l: 'B', kind: 'slash' }));
-expect('a stroke that only grazes an option crosses nothing', marks.classify(line(80, 35, 112, 35), row) === null);
+expect('a stroke that straddles two options equally crosses neither', marks.classify(line(60, 35, 150, 35), row) === null);
 expect('a wavy stroke is not a cross-out',
   marks.classify(Array.from({ length: 30 }, (_, i) => ({ x: 120 + i * 2.4, y: 35 + (i % 2 ? 28 : -28) })), row) === null);
 expect('a dot is nothing', marks.classify(line(50, 30, 53, 32, 5), row) === null);
@@ -357,6 +357,18 @@ expect('a stroke away from the options never reaches classify',
 expect('letters and short answers lay out as a row, long ones stack',
   !marks.stacked(['A', 'B', '2√3', '3√2']) && marks.stacked(['A', 'The hypotenuse is 4']));
 // SAT on the same card: layout counts what is visible, not the LaTeX source
+// new classify rules: where a loop or a strike may land on an option
+const stackRows = ['A', 'B', 'C', 'D'].map((l, i) => ({ l, x: 0, y: i * 56, w: 480, h: 46, dot: { x: 22, y: i * 56 + 23 } }));
+expect('a loop round the letter badge picks that option', c(marks.classify(loop(22, 79, 20, 18), stackRows)) === c({ l: 'B', kind: 'circle' }));
+expect('a loop round the option text picks that option', c(marks.classify(loop(240, 135, 120, 22), stackRows)) === c({ l: 'C', kind: 'circle' }));
+expect('a loop round the whole option picks it', c(marks.classify(loop(240, 23, 250, 26), stackRows)) === c({ l: 'A', kind: 'circle' }));
+expect('a loop much bigger than an option picks nothing', marks.classify(loop(240, 90, 250, 120), stackRows) === null && marks.classify(loop(250, 35, 250, 50), row) === null);
+expect('a short horizontal strike over the content crosses it', c(marks.classify(line(210, 135, 250, 136, 8), stackRows)) === c({ l: 'C', kind: 'slash' }));
+expect('a long horizontal strike crosses it', c(marks.classify(line(40, 24, 440, 22), stackRows)) === c({ l: 'A', kind: 'slash' }));
+expect('a diagonal strike crosses it', c(marks.classify(line(180, 60, 300, 100), stackRows)) === c({ l: 'B', kind: 'slash' }));
+expect('a tiny stroke is not a strike', marks.classify(line(210, 135, 225, 136, 8), stackRows) === null);
+expect('a strike that mostly lies outside the option crosses nothing', marks.classify(line(200, 40, 200, 200), stackRows) === null);
+expect('a strike keeps its minimum in board units (zoomed out: 28px is more board)', marks.classify(line(210, 135, 250, 136, 8), stackRows, { minLen: 60 }) === null);
 expect('LaTeX options are measured by what they show (3/4, 6√2, 22% fit a row)',
   solveMod.visibleLength('$\\frac{3}{4}$') === 3 && solveMod.visibleLength('$6\\sqrt{2}$') === 3 && solveMod.visibleLength('$22\\%$') === 3
   && !solveMod.optionsStacked(['$\\frac{3}{4}$', '$6\\sqrt{2}$', '$22\\%$', '$\\$20.50$']));

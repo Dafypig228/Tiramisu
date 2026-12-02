@@ -119,6 +119,8 @@ const svg = (d, w = 10, sw = 3.4) => `<svg aria-hidden="true" width="${w}" heigh
  * @param {() => boolean} deps.isStarred
  * @param {() => void} deps.toggleStar
  * @param {(world:{x:number,y:number}) => void} deps.copyFigure
+ * @param {(rect:{x:number,y:number,w:number,h:number}) => ({move:(dx:number,dy:number)=>void, end:()=>void}|null)} [deps.grabInk]
+ *        takes the board objects whose centre is inside the card's rect; move(dx, dy) is the offset from where the grab began
  * @param {(el:Element) => void} deps.renderMath
  * @param {(s:string) => void} deps.toast
  */
@@ -154,7 +156,9 @@ export function createSolveMath(deps) {
     root.querySelectorAll('[data-opt]').forEach((n) => {
       const b = n.getBoundingClientRect();
       const a = deps.screenToWorld(b.left, b.top), c = deps.screenToWorld(b.right, b.bottom);
-      out.push({ l: n.getAttribute('data-opt'), x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y });
+      const dt = n.querySelector('.s1Let'), r = { l: n.getAttribute('data-opt'), x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y };
+      if (dt) { const d = dt.getBoundingClientRect(), m = deps.screenToWorld((d.left + d.right) / 2, (d.top + d.bottom) / 2); r.dot = { x: m.x, y: m.y }; }
+      out.push(r);
     });
     return out;
   }
@@ -186,7 +190,13 @@ export function createSolveMath(deps) {
       <div class="s1Ink"></div>`;
     const grip = root.querySelector('.s1Grip');
     grip.addEventListener('pointerdown', gripDown);
-    grip.addEventListener('dblclick', () => { try { deps.storage.removeItem(POS_KEY); } catch { /* ok */ } pos = null; root.classList.add('s1-glide'); place(); setTimeout(() => root.classList.remove('s1-glide'), 340); });
+    grip.addEventListener('dblclick', () => {
+      try { deps.storage.removeItem(POS_KEY); } catch { /* ok */ }
+      const r0 = worldRect(), x0 = r0.x, y0 = r0.y;
+      pos = null; root.classList.add('s1-glide'); place(); setTimeout(() => root.classList.remove('s1-glide'), 340);
+      const g = deps.grabInk && deps.grabInk(r0); // the ink on the card goes back with it
+      if (g) { g.move((parseFloat(root.style.left) || 0) - x0, (parseFloat(root.style.top) || 0) - y0); g.end(); }
+    });
     root.querySelectorAll('[data-fs]').forEach((b) => b.addEventListener('click', () => setFs(fs + Number(b.dataset.fs))));
     root.querySelector('.s1Star').addEventListener('click', () => { deps.toggleStar(); paintStar(); });
     renderBody();
@@ -234,13 +244,15 @@ export function createSolveMath(deps) {
       if (right) { tag = S.status === 'shown' ? 'answer' : (S.first === ans || !S.first ? 'right · 1st try' : 'right'); tagC = '#4E7A2E'; }
       const anim = fx && fx.l === l ? `s1${fx.kind} .${fx.kind === 'Right' ? 42 : fx.kind === 'Wrong' ? 44 : 26}s cubic-bezier(.22,.8,.3,1)` : 'none';
       const bg = right ? '#E4F0D6' : p ? '#F6E6D0' : x ? '#F7EFE4' : '#FFF9F0';
-      const dot = right ? '#A8C98E' : p ? '#EBC27A' : 'transparent';
+      const dot = right ? '#A8C98E' : p ? '#4A2E1E' : 'transparent';
       const bd = x ? '#C9B29A' : '#4A2E1E', fg = x ? '#A08670' : '#2A1D16';
-      const sh = x ? 'none' : (p || right ? '0 3px 0 #4A2E1E' : '0 2px 0 #4A2E1E');
-      const tf = p || right ? 'translateY(-3px) rotate(-3deg)' : 'none';
+      // picked stays in its place: no turn, no overlap; a gold fill, a heavier outline (inset, so nothing moves) and a filled dot
+      const sh = x ? 'none' : (p ? '0 3px 0 #4A2E1E, inset 0 0 0 1.5px #4A2E1E' : right ? '0 3px 0 #4A2E1E' : '0 2px 0 #4A2E1E');
+      const tf = p || right ? 'translateY(-1px)' : 'none';
+      const letFg = p ? '#FFF9F0' : fg;
       const bare = v === '';
       return `<span class="s1Opt" data-opt="${esc(l)}" style="flex:${stack ? 'none' : '1'};min-height:${optH}px;padding:${stack ? '6px 30px 6px 10px' : '0'};border:2px solid ${bd};background:${bg};box-shadow:${sh};opacity:${x ? 0.62 : 1};transform:${tf};animation:${anim};flex-direction:${stack ? 'row' : 'column'};justify-content:${stack ? 'flex-start' : 'center'};gap:${stack ? 10 : 2}px">
-        <button type="button" class="s1Let s1-hit" data-pick="${esc(l)}" aria-label="Pick ${esc(l)}" title="Pick ${esc(l)}" style="position:${stack ? 'static' : 'absolute'};width:${stack ? 22 : 18}px;height:${stack ? 22 : 18}px;border:1.5px solid ${bd};background:${dot};color:${fg}">${bare ? '' : esc(l)}</button>
+        <button type="button" class="s1Let s1-hit" data-pick="${esc(l)}" aria-label="Pick ${esc(l)}" title="Pick ${esc(l)}" style="position:${stack ? 'static' : 'absolute'};width:${stack ? 22 : 18}px;height:${stack ? 22 : 18}px;border:1.5px solid ${bd};background:${dot};color:${letFg}">${bare ? '' : esc(l)}</button>
         <span class="s1OT" style="margin-top:${stack || bare ? 0 : 6}px;font:${p || right ? 600 : 500} ${bare ? Math.round(ofs * 1.15) : ofs}px Fredoka, sans-serif;color:${fg};text-decoration:${x && !bare ? 'line-through' : 'none'}">${bare ? esc(l) : v}</span>
         <button type="button" class="s1X s1-hit" data-x="${esc(l)}" title="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" aria-label="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" style="background:${x ? '#F6E6D0' : '#FFF9F0'};opacity:${x ? 1 : ''}">${svg(x ? ICON.back : ICON.x)}</button>
         <span class="s1Tag" style="position:${stack ? 'static' : 'absolute'};margin-left:${stack ? 'auto' : 0};color:${tagC}">${esc(tag)}</span>${peerBadge(l)}
@@ -388,6 +400,11 @@ export function createSolveMath(deps) {
   }
   function choose(l) {
     if (!S || S.status || isTried(l)) return;
+    if (S.pick === l) { // picking the picked one again lets go of it (and the room hears it like a pick)
+      S.pick = null; S.fx = { l, kind: 'Sink' };
+      deps.setAnswer({ pick: null, result: null });
+      renderOpts(); renderFoot(); return;
+    }
     S.pick = l; S.fx = { l, kind: 'Sink' };
     if (S.xCrossed.has(l)) S.xCrossed.delete(l);
     deps.setAnswer({ pick: l, result: null });
@@ -399,8 +416,8 @@ export function createSolveMath(deps) {
       S.xCrossed.delete(l);
       if (S.inkCrossed.has(l)) { deps.removeInk((o) => o.optMark !== l, !fromStroke); S.inkCrossed.delete(l); }
     } else {
-      S.xCrossed.add(l);
-      if (S.pick === l) S.pick = null;
+      S.xCrossed.add(l); S.crossedAt.set(l, Date.now());
+      if (S.pick === l) { S.pick = null; deps.setAnswer({ pick: null, result: null }); }
     }
     renderOpts(); renderFoot();
   }
@@ -443,7 +460,8 @@ export function createSolveMath(deps) {
     const bar = root.querySelector('.s1HoldFill'); if (bar) bar.style.width = '0%';
   }
 
-  // ---------- the card moves only by its grip ----------
+  const worldRect = () => ({ x: parseFloat(root.style.left) || 0, y: parseFloat(root.style.top) || 0, w: root.offsetWidth, h: root.offsetHeight });
+  // ---------- the card moves only by its grip (and what is written on it moves with it) ----------
   function gripDown(e) {
     e.preventDefault();
     const grip = e.currentTarget;
@@ -451,11 +469,14 @@ export function createSolveMath(deps) {
     const startX = e.clientX, startY = e.clientY;
     const p0 = pos || { x: parseFloat(root.style.left) || 0, y: parseFloat(root.style.top) || 0 };
     root.classList.add('s1-drag'); grip.classList.add('on');
+    const ink = deps.grabInk ? deps.grabInk(worldRect()) : null;
     const move = (ev) => {
       pos = { x: p0.x + (ev.clientX - startX) / deps.cam.z, y: p0.y + (ev.clientY - startY) / deps.cam.z };
       root.style.left = Math.round(pos.x) + 'px'; root.style.top = Math.round(pos.y) + 'px';
+      if (ink) ink.move(Math.round(pos.x) - Math.round(p0.x), Math.round(pos.y) - Math.round(p0.y));
     };
     const up = () => {
+      if (ink) ink.end();
       grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
       root.classList.remove('s1-drag'); grip.classList.remove('on');
       try { deps.storage.setItem(POS_KEY, JSON.stringify(pos)); } catch { /* ok */ }
@@ -517,7 +538,7 @@ export function createSolveMath(deps) {
     show(question) {
       clearInterval(tick); holdStop();
       S = { q: question, grid: isGridIn(question), val: '', wrongNow: false, forceStack: false, peer: null, sendT: 0, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
-        xCrossed: new Set(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0 };
+        xCrossed: new Set(), crossedAt: new Map(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0 };
       root.style.display = '';
       document.body.classList.add('s1-on');
       renderShell(); refresh(); paintClock();
@@ -541,13 +562,17 @@ export function createSolveMath(deps) {
       if (!S || S.grid || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || obj.points.length < 4) return null;
       const rects = optRects();
       if (!touchesArea(obj.points, areaOf(rects))) return null;
-      const hit = classify(obj.points, rects);
+      const hit = classify(obj.points, rects, { minLen: 28 / (deps.cam.z || 1) });
       if (!hit) return null;
       if (hit.kind === 'circle') { choose(hit.l); return null; }
-      if (isCrossed(hit.l)) { toggleCross(hit.l, true); return 'drop'; }
+      if (isCrossed(hit.l)) {
+        // The second stroke of an X, soon after the first, keeps it crossed. Later, a slash brings it back.
+        if (Date.now() - (S.crossedAt.get(hit.l) || 0) < 2000) { obj.optMark = hit.l; S.inkCrossed.add(hit.l); renderOpts(); renderFoot(); return null; }
+        toggleCross(hit.l, true); return 'drop';
+      }
       if (S.status && hit.l === S.q.answer) return null;
-      obj.optMark = hit.l; S.inkCrossed.add(hit.l);
-      if (S.pick === hit.l) S.pick = null;
+      obj.optMark = hit.l; S.inkCrossed.add(hit.l); S.crossedAt.set(hit.l, Date.now());
+      if (S.pick === hit.l) { S.pick = null; deps.setAnswer({ pick: null, result: null }); }
       renderOpts(); renderFoot();
       return null;
     },
