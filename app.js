@@ -1,8 +1,8 @@
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
-import { initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
+import { DEFAULT_SETTINGS, initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
 import {
   bindExtras, bindUndo, closeUndo, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
-  open as openBoard, pushUndo, redo, saveWorkspace, setObjects, undo,
+  open as openBoard, pushUndo, redo, saveWorkspace, setObjects, storageKeys, undo,
 } from './src/desk/board.js';
 import { getBounds, hitTest } from './src/desk/canvas.js';
 import {
@@ -14,7 +14,12 @@ import { trySnap } from './src/desk/snap.js';
 import { drawMark, drawPoly, drawStamp } from './src/desk/strokes.js';
 import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
-import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/world/nuet.js';
+import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from './src/world/nuet.js';
+// accounts + sync (new behaviour lives in core/; app.js only wires it)
+import * as changes from './src/core/changes.js';
+import { idbGet, idbKeys, idbSet } from './src/core/db.js';
+import { createAccount, parseAuthReturn } from './src/core/account.js';
+import { createSync, settingsAreDefault } from './src/core/sync.js';
 
 (function () {
   initIdentity();   // who he is, before anything reads it
@@ -168,8 +173,9 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     }
   }
 
-  async function syncProfileToSupabase() {
+  async function syncProfileToSupabase(skipWait) {
     if (!sb) return;
+    if (!skipWait) await accountPulled;   // accounts: never upload a new device's empty progress over the account's
     try {
       await sb.from('user_profiles').upsert({
         client_id: clientId,
@@ -178,6 +184,104 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
       });
     } catch {}
   }
+
+  /* ==================== ACCOUNTS + SYNC (core/account.js, core/sync.js, core/changes.js) ==================== */
+  let accountPulled = Promise.resolve();   // resolves once the boot-time pull is done (syncProfileToSupabase waits on it)
+  // Read before the Supabase client starts: a failed sign-in leaves its reason in the address.
+  const authReturn = parseAuthReturn(location.search, location.hash);
+
+  async function currentSession() {
+    if (!sb) return null;
+    try {
+      const { data } = await sb.auth.getSession();
+      const u = data && data.session && data.session.user;
+      return u ? { client: sb, uid: u.id, anonymous: !!u.is_anonymous } : null;
+    } catch { return null; }
+  }
+
+  const account = createAccount({
+    getClient: () => sb, toast, location, history,
+    reinit: async () => { await initSupabase(true); await startSync(); },
+  });
+
+  const sync = createSync({
+    getSession: currentSession,
+    changes,
+    kv: { get: idbGet, set: idbSet, keys: idbKeys },
+    nuet: { get: nuetGet, put: nuetPut, del: nuetDel, all: nuetAll },
+    store: localStorage,
+    profile: {
+      read: () => ({
+        progress,
+        hasName: !!localStorage.getItem('sat_wb_name'),
+        settings,
+        settingsDefault: settingsAreDefault(settings, DEFAULT_SETTINGS),
+      }),
+      apply: (p) => {
+        try {
+          if (p.progress) { progress = p.progress; localStorage.setItem('sat_wb_progress', JSON.stringify(progress)); }
+          if (p.name) {
+            localStorage.setItem('sat_wb_name', p.name);
+            document.getElementById('roomNameInput').value = p.name;
+            const n = document.getElementById('setNameInput'); if (n) n.value = p.name;
+          }
+          if (p.settings) { Object.assign(settings, p.settings); saveSettings(); renderPickerQuick(); renderColorPalette(); populateSettingsUI(); }
+          updateStarUI(); renderQuestionBrowser(); updateNavText();
+          syncProfileToSupabase(true);
+        } catch (e) { console.warn('[sync] profile apply', e); }
+      },
+    },
+    // Called with what the pull wrote, so the screen can catch up.
+    onApplied: async (info) => {
+      try {
+        if (info.nuet.length) {
+          const curId = QUESTIONS.length ? currentQ().id : null;
+          const have = new Set((await nuetAll()).map(r => r.id));
+          info.nuet.forEach(id => { const i = QUESTIONS.findIndex(q => q.id === id); if (i > -1) QUESTIONS.splice(i, 1); });
+          await loadNuetQuestions(QUESTIONS);
+          try { QUESTIONS.forEach(q => { if (!TOPICS.includes(q.topic)) TOPICS.push(q.topic); }); } catch (e) {}
+          initTopicDropdown(); renderQuestionBrowser();
+          const ni = QUESTIONS.findIndex(q => q.id === curId);
+          if (ni > -1) currentIndex = ni;
+          else if (curId && !have.has(curId)) { hasLoadedCurrentQ = false; await switchQuestion(0, true, true); }
+          updateNavText();
+        }
+        // The board that is open was replaced by a newer copy from another device: show it.
+        if (info.kv.length && hasLoadedCurrentQ && storageKeys().some(k => info.kv.includes(k))) {
+          document.querySelectorAll('.board-widget').forEach(w => w.remove());
+          if (desmosCalc) desmosCalc = null;
+          closeUndo(); setObjects([]); boardWidgets = []; desmosPhotos = []; savedDesmosState = null; diagramScale = 1; clearSel();
+          await loadWorkspace();
+          applyDiagramScaleUI(); renderPhotos(); renderBoard();
+        }
+      } catch (e) { console.warn('[sync] refresh', e); }
+    },
+  });
+  sync.attach(window, document);
+
+  async function startSync() { if (sb) { try { await sync.onSession(); } catch (e) { console.warn('[sync]', e); } } }
+
+  async function renderAccount() {
+    const sub = document.getElementById('accountSub'), btn = document.getElementById('accountBtn');
+    if (!sub || !btn) return;
+    const s = await account.state();
+    if (!s.connected) { sub.textContent = 'Needs a sync server (Sync server, advanced, below)'; btn.textContent = 'Sign in with Google'; }
+    else if (s.anonymous) { sub.textContent = 'Sign in to keep your progress on any device'; btn.textContent = 'Sign in with Google'; }
+    else { sub.textContent = 'Signed in as ' + s.email; btn.textContent = 'Sign out'; }
+    btn.dataset.signedIn = s.connected && !s.anonymous ? '1' : '';
+  }
+  document.getElementById('accountBtn').onclick = async () => {
+    if (document.getElementById('accountBtn').dataset.signedIn) await account.signOut(); else await account.signIn();
+    renderAccount();
+  };
+
+  // Boot, after initSupabase: say what a sign-in redirect did, then send and fetch.
+  async function bootAccount() {
+    await account.finishReturn(authReturn);
+    renderAccount();
+    await Promise.race([startSync(), new Promise(r => setTimeout(r, 15000))]);
+  }
+  /* ==================== END ACCOUNTS + SYNC ==================== */
 
   function rememberRoom(code) {
     code = (code || 'LOCAL').trim().toUpperCase() || 'LOCAL';
@@ -3306,7 +3410,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     });
   }
 
-  document.getElementById('openSettingsBtn').onclick = () => { populateSettingsUI(); settingsBackdrop.classList.add('show'); };
+  document.getElementById('openSettingsBtn').onclick = () => { populateSettingsUI(); renderAccount(); settingsBackdrop.classList.add('show'); };
   document.getElementById('closeSettingsBtn').onclick = () => { listeningKeybind = null; settingsBackdrop.classList.remove('show'); };
   settingsBackdrop.onclick = (e) => { if (e.target === settingsBackdrop) { listeningKeybind = null; settingsBackdrop.classList.remove('show'); } };
 
@@ -3329,7 +3433,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
   document.getElementById('setTextSize').oninput = (e) => { settings.textSize = Number(e.target.value); document.getElementById('textSizeLabel').textContent = e.target.value; saveSettings(); };
   document.getElementById('setDesmosAngles').onchange = (e) => { settings.desmosAngles = e.target.value; if (desmosCalc) desmosCalc.updateSettings({ degreeMode: e.target.value === 'deg' }); saveSettings(); };
   document.getElementById('setPasteTarget').onchange = (e) => { settings.pasteTarget = e.target.value; saveSettings(); };
-  document.getElementById('testSbBtn').onclick = () => { settings.sbUrl = document.getElementById('setSbUrl').value; settings.sbKey = document.getElementById('setSbKey').value; saveSettings(); initSupabase(false); };
+  document.getElementById('testSbBtn').onclick = () => { settings.sbUrl = document.getElementById('setSbUrl').value; settings.sbKey = document.getElementById('setSbKey').value; saveSettings(); initSupabase(false).then(() => { startSync(); renderAccount(); }); };
   document.getElementById('resetSettingsBtn').onclick = () => { const mc = resetSettings().myColor; inkColor = mc; saveSettings(); renderPickerQuick(); populateSettingsUI(); renderColorPalette(); applyGrid(settings.defaultGrid); toast('Settings reset'); };
 
   /* ==================== ROOM MODAL ==================== */
@@ -3441,6 +3545,9 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetPut, nuetToQ } from './src/wor
     await loadNuetQuestions(QUESTIONS); initTopicDropdown();
     if (!window.supabase && window.__libsReady) await Promise.race([window.__libsReady, new Promise(r => setTimeout(r, 4000))]);
     await initSupabase(true);
+    // accounts: pull before the first board opens (bounded), so a new device does not save an empty board over the real one
+    accountPulled = bootAccount();
+    await Promise.race([accountPulled, new Promise(r => setTimeout(r, 6000))]);
     setTool(settings.defaultTool || 'pen');
     await switchQuestion(0);
 

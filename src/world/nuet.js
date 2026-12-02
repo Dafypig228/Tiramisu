@@ -18,8 +18,11 @@
  * (canvas) and the whole #nuetModal flow, which go to `features/ingest` and the
  * UI at section 6 step 11.
  *
- * Moved out of app.js at section 6 step 7, unchanged.
+ * Moved out of app.js at section 6 step 7, unchanged. Since then: a write or a
+ * delete tells core/changes.js (markDirty) so core/sync.js can send it; this
+ * file does not know about the network, and has nuetGet for sync to read one.
  */
+import { markDirty } from '../core/changes.js';
 
 /** The sections he can file a photo under. `index.html` #nuetSection must match. */
 export const NUET_SECTIONS = ['Math', 'Critical thinking', 'Problem solving'];
@@ -53,6 +56,22 @@ export async function nuetAll() {
 }
 
 /**
+ * One record by id.
+ * @param {string} id
+ * @returns {Promise<Object|null>} null when it is not there, or the read failed.
+ */
+export async function nuetGet(id) {
+  try {
+    const db = await nuetDb();
+    return await new Promise((ok) => {
+      const r = db.transaction(STORE).objectStore(STORE).get(id);
+      r.onsuccess = () => ok(r.result || null);
+      r.onerror = () => ok(null);
+    });
+  } catch { return null; }
+}
+
+/**
  * Write one record. This one *does* reject: the caller has a photo in hand and
  * has to tell him it was not saved (the store being full is the usual reason).
  * @param {Object} rec
@@ -63,7 +82,7 @@ export async function nuetPut(rec) {
   return new Promise((ok, no) => {
     const t = db.transaction(STORE, 'readwrite');
     t.objectStore(STORE).put(rec);
-    t.oncomplete = () => ok();
+    t.oncomplete = () => { markDirty('nuet', rec.id); ok(); };
     t.onerror = () => no(t.error);
   });
 }
@@ -79,7 +98,7 @@ export async function nuetDel(id) {
   return new Promise((ok) => {
     const t = db.transaction(STORE, 'readwrite');
     t.objectStore(STORE).delete(id);
-    t.oncomplete = () => ok();
+    t.oncomplete = () => { markDirty('nuet', id); ok(); };
     t.onerror = () => ok();
   });
 }
