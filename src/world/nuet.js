@@ -3,7 +3,7 @@
  *
  * Its own IndexedDB database (`tiramisu_nuet`, store `q`), separate from
  * `core/db.js`: that one is the board's key/value store, this one is material.
- * A record is `{ id, n, section, answer, img, added }` — `img` a JPEG data URL,
+ * A record is `{ id, n, section, answer, img, added }` (+ the text fields of world/transcribe.js once it has been read) — `img` a JPEG data URL,
  * `n` the number he sees on the card, `answer` the letter he marked.
  *
  * Why it is not in `core/db.js`: ARCHITECTURE.md D5 puts bodies and binaries in
@@ -23,6 +23,7 @@
  * file does not know about the network, and has nuetGet for sync to read one.
  */
 import { markDirty } from '../core/changes.js';
+import { OPTION_LETTERS, hasTranscript, txDisplay } from './transcribe.js';
 
 /** The sections he can file a photo under. `index.html` #nuetSection must match. */
 export const NUET_SECTIONS = ['Math', 'Critical thinking', 'Problem solving'];
@@ -112,7 +113,7 @@ export async function nuetDel(id) {
  * @returns {Object}
  */
 export function nuetToQ(r) {
-  return {
+  const q = {
     id: r.id,
     topic: 'NUET · ' + r.section,
     difficulty: '',
@@ -125,6 +126,21 @@ export function nuetToQ(r) {
     answer: r.answer || '',
     formulas: [],
   };
+  if (hasTranscript(r)) {
+    // world/transcribe.js: the text is stored; `shown` says whether the card may use it now.
+    const opts = r.options || {};
+    const last = OPTION_LETTERS.reduce((m, l, i) => (opts[l] ? i : m), -1);
+    q.tx = {
+      shown: txDisplay(r) === 'text',
+      passage: r.passage || '',
+      text: r.text,
+      options: Object.fromEntries(OPTION_LETTERS.slice(0, last < 0 ? 5 : last + 1).map((l) => [l, opts[l] || ''])),
+      hasMath: r.has_math !== false,
+      verified: r.verified === true,
+      flags: Array.isArray(r.flags) ? r.flags : [],
+    };
+  }
+  return q;
 }
 
 /**

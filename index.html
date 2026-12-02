@@ -272,6 +272,7 @@
     /* menus */
     .menu { position:fixed; z-index:90; display:none; flex-direction:column; gap:2px; padding:8px; background:var(--wh); border:2px solid var(--k); border-radius:20px; box-shadow:0 4px 0 var(--k); min-width:220px; max-height:calc(100vh - 100px); overflow:auto; }
     .menu.show { display:flex; }
+    .mi[hidden] { display:none; }
     .mi { display:flex; align-items:center; gap:10px; height:40px; padding:0 10px; border:0; border-radius:12px; background:transparent; color:var(--tx); font:500 15px Fredoka, sans-serif; cursor:pointer; text-align:left; white-space:nowrap; }
     .mi:hover { background:var(--crm); }
     .mi.active { background:var(--k); color:var(--wh); }
@@ -765,6 +766,20 @@
     .s1Fig { position:relative; flex:none; min-width:120px; max-width:44%; min-height:88px; border:1.5px dashed #CDB59A; border-radius:10px; background:#FFFCF6; cursor:grab; touch-action:none; overflow:hidden; }
     .s1Fig:hover { border-color:var(--k); } .s1FigBox svg, .s1FigBox img { display:block; max-width:100%; height:auto; }
     .s1FigTag { position:absolute; right:4px; top:3px; font:500 10px Fredoka, sans-serif; color:#A8876C; }
+    .s1Pass { padding:8px 12px; margin-bottom:10px; border-left:3px solid #CDB59A; background:#FBF3E7; border-radius:0 10px 10px 0; } .s1Pass p, .s1Q p { margin:0 0 .6em; } .s1Pass p:last-child, .s1Q p:last-child { margin-bottom:0; }
+    .s1TxRow { flex:0 0 100%; display:flex; justify-content:flex-end; margin-top:-2px; }
+    .s1TxBtn { all:unset; box-sizing:border-box; cursor:pointer; padding:1px 8px; border-radius:8px; font:500 12px Fredoka, sans-serif; color:#8A6A52; } .s1TxBtn:hover { background:#F6E6D0; color:var(--k); }
+    .txc-box { width:min(1000px,96vw); } .txc-note { margin-top:8px; font-size:13px; color:#8A6A52; } .txc-note:empty { display:none; }
+    .txc-list { display:flex; flex-direction:column; gap:14px; margin-top:12px; } .txc-empty { padding:24px; text-align:center; color:#6E5A4C; }
+    .txc-item { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); gap:14px; padding:12px; border:2px solid var(--k); border-radius:16px; background:#FFF9F0; }
+    .txc-left img { display:block; width:100%; max-height:60vh; object-fit:contain; border-radius:10px; background:#fff; } .txc-cap { font-size:12px; color:#6E5A4C; margin-bottom:6px; }
+    .txc-right { display:flex; flex-direction:column; gap:6px; min-width:0; }
+    .txc-field { display:flex; flex-direction:column; gap:2px; font-size:12px; color:#6E5A4C; } .txc-field textarea, .txc-opt input { font:500 14px Fredoka,sans-serif; color:var(--tx); background:var(--wh); border:1.5px solid var(--k); border-radius:10px; padding:5px 8px; resize:vertical; box-sizing:border-box; width:100%; }
+    .txc-opt { display:flex; align-items:center; gap:8px; } .txc-opt span { width:16px; font-weight:600; }
+    .txc-flags { margin:2px 0; padding-left:18px; font-size:13px; color:#C2452D; } .txc-meta { font-size:12px; color:#8A6A52; }
+    .txc-btns { display:flex; align-items:center; gap:8px; flex-wrap:wrap; } .txc-msg { font-size:12px; color:#8A6A52; }
+    .txc-btn { all:unset; cursor:pointer; padding:5px 12px; font:500 14px Fredoka,sans-serif; color:var(--tx); background:var(--wh); border:2px solid var(--k); border-radius:12px; box-shadow:0 2px 0 var(--k); } .txc-btn:active { translate:0 2px; box-shadow:none; } .txc-btn[disabled] { opacity:.5; } .txc-go { background:#F6E6D0; }
+    @media (max-width:700px) { .txc-item { grid-template-columns:1fr; } }
     .s1Hint { margin-top:10px; display:flex; gap:8px; align-items:flex-start; padding:8px 10px; border:1.5px dashed #CDB59A; border-radius:10px; background:#FBF3E7; font:500 13px/1.35 Fredoka, sans-serif; }
     .s1Hint[hidden] { display:none; }
     .s1HintTag { flex:none; padding:0 6px; border:1.5px solid var(--k); border-radius:6px; background:#F6E6D0; font:600 11px Fredoka, sans-serif; }
@@ -911,6 +926,7 @@
 <div class="menu" id="moreMenu" role="menu">
   <div class="menu-head">NUET</div>
   <button class="mi" id="openNuetBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M12 9v6M9 12h6"/></svg><span>Add NUET questions</span></button>
+  <button class="mi" id="txCheckBtn" hidden><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span>Check transcriptions</span></button>
   <div class="menu-head">This board</div>
   <button class="mi" id="tabPhotosBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M4 16l5-5 4 4 2.5-2.5L20 17"/></svg><span>Photos <span class="mut">(<span id="photoCount">0</span>)</span></span></button>
   <button class="mi" id="replayBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 108-8c-2.5 0-4.6 1.1-6 2.8"/><path d="M4 3.5V7h3.5"/></svg><span>Replay the board</span></button>

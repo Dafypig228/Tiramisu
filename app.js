@@ -16,6 +16,8 @@ import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
 import { createSolveMath } from './src/desk/solve-math.js';
+import { createTxCheck } from './src/desk/tx-check.js';
+import { classifyError, createTranscriber, needsCheck } from './src/world/transcribe.js';
 import { createSetRun } from './src/desk/set-run.js';
 import { examIndexes, examLabel, examOf, examQuestions, inExam, readExam, topicShort, writeExam } from './src/world/exam.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from './src/world/nuet.js';
@@ -251,6 +253,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
           if (ni > -1) currentIndex = ni;
           else if (curId && !have.has(curId)) { hasLoadedCurrentQ = false; await switchQuestion(firstOfExam(), true, true); }
           updateNavText();
+          setTimeout(() => transcriber.kick(), 2000); // a photo that arrived from another device may still have no text
         }
         // The board that is open was replaced by a newer copy from another device: show it.
         if (info.kv.length && hasLoadedCurrentQ && storageKeys().some(k => info.kv.includes(k))) {
@@ -3049,6 +3052,31 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.82);
   }
+  /* ---- photo -> text (world/transcribe.js, Edge Function `transcribe`): in the background, never blocks, silent when it cannot ---- */
+  async function txInvoke(body) {
+    if (!sb) throw classifyError({ code: 'no_client' });
+    let res;
+    try { res = await sb.functions.invoke('transcribe', { body }); } catch (e) { throw classifyError(e); }
+    if (res.error) { let b = null; try { b = await res.error.context.json(); } catch (e) { /* no body */ } throw classifyError(res.error, b); }
+    return res.data;
+  }
+  let txTouchedCurrent = false;
+  function txChanged(rec) { // keep the bank's question in step; the open card picks it up the next time it is opened
+    const i = QUESTIONS.findIndex(q => q.id === rec.id);
+    if (i > -1) { const cur = QUESTIONS[i]; Object.keys(cur).forEach(k => delete cur[k]); Object.assign(cur, nuetToQ(rec)); }
+    if (QUESTIONS.length && currentQ().id === rec.id) txTouchedCurrent = true;
+    refreshTxMenu();
+  }
+  const transcriber = createTranscriber({ getAll: nuetAll, get: nuetGet, put: nuetPut, invoke: txInvoke, onChange: txChanged });
+  const txCheck = createTxCheck({
+    all: nuetAll, put: nuetPut, retry: (r) => transcriber.retry(r), status: () => transcriber.status(), onChange: txChanged,
+    onClose: () => { if (txTouchedCurrent) { txTouchedCurrent = false; switchQuestion(currentIndex, false, true); } },
+  });
+  async function refreshTxMenu() {
+    try { const n = (await nuetAll()).filter(needsCheck).length, b = $('txCheckBtn'); b.hidden = !n; b.querySelector('span').textContent = `Check transcriptions (${n})`; } catch (e) { /* menu item stays hidden */ }
+  }
+  $('txCheckBtn').onclick = () => { $('moreMenu').classList.remove('show'); $('moreBtn').classList.remove('active'); txCheck.open(); };
+  setTimeout(() => { transcriber.kick(); refreshTxMenu(); }, 5000); // backfill a few at a time, once the page has settled
   const nuetUI = { queue: [], i: 0, added: [] };
   function nuetRender() {
     const m = document.getElementById('nuetModal'), q = nuetUI.queue, cur = q[nuetUI.i];
@@ -3062,7 +3090,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     const all = await nuetAll(), n = all.reduce((m, r) => Math.max(m, r.n || 0), 0) + 1;
     const rec = { id: 'nuet_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), n, section: document.getElementById('nuetSection').value, answer: letter, img: await photoToJpeg(cur.file), added: Date.now() };
     try { await nuetPut(rec); } catch (e) { toast('Could not save: storage is full'); return; }
-    QUESTIONS.push(nuetToQ(rec)); nuetUI.added.push(rec.id);
+    QUESTIONS.push(nuetToQ(rec)); nuetUI.added.push(rec.id); transcriber.kick();
     URL.revokeObjectURL(cur.url); nuetUI.i++;
     if (nuetUI.i >= nuetUI.queue.length) nuetFinish(); else nuetRender();
   }
@@ -3656,7 +3684,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     menu.style.right = 'auto';
   }
   const moreMenu = $('moreMenu');
-  $('moreBtn').onclick = (e) => { e.stopPropagation(); const open = !moreMenu.classList.contains('show'); closeMenus(); if (open) { moreMenu.classList.add('show'); $('moreBtn').classList.add('active'); } };
+  $('moreBtn').onclick = (e) => { e.stopPropagation(); const open = !moreMenu.classList.contains('show'); closeMenus(); if (open) { refreshTxMenu(); moreMenu.classList.add('show'); $('moreBtn').classList.add('active'); } };
   moreMenu.addEventListener('click', (e) => { if (e.target.closest('.mi')) setTimeout(closeMenus, 0); });
   function closeMenus() {
     ['moreMenu', 'personMenu', 'timerPop'].forEach(id => $(id).classList.remove('show'));
@@ -4418,7 +4446,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
         end() { holdUndo(false); closeUndo(); if (moved) { renderBoard(); saveWorkspace(); broadcastBoard(); } },
       };
     },
-    renderMath, toast,
+    renderMath, toast, openTxCheck: (id) => txCheck.open(id),
   });
   bindUndoExtra({ get: () => solve.getPos(), set: (v) => solve.setPos(v) }); // undo/redo put the card back with its ink
   /* END NUET */

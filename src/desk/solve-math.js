@@ -25,6 +25,7 @@
  */
 import { areaOf, classify, touchesArea } from './option-marks.js';
 import { topicShort } from '../world/exam.js';
+import { OPTION_LETTERS, inlineHtml, paragraphsHtml } from '../world/transcribe.js';
 
 export const FS_KEY = 'tira.questionFs';
 export const POS_KEY = 'tira.cardPos';
@@ -86,6 +87,22 @@ export function isGridIn(q) {
   if (!q || q.photo) return false;
   if (q.type === 'gridin') return true;
   return q.type !== 'mcq' && !(q.choices && Object.keys(q.choices).length);
+}
+
+/**
+ * Does the card show the transcribed text of a NUET question (not its photo)?
+ * `q.tx.shown` is world/transcribe.js's display rule; `showPhoto` is his
+ * "photo" toggle on this card.
+ * @param {Object} q @param {boolean} [showPhoto]
+ */
+export function textView(q, showPhoto = false) {
+  return !!(q && q.photo && q.tx && q.tx.shown && !showPhoto);
+}
+/** The options the card lists: the transcribed ones in text view, else the question's own (bare letters for a photo). */
+export function optionList(q, showPhoto = false) {
+  if (textView(q, showPhoto)) return OPTION_LETTERS.filter((l) => l in q.tx.options).map((l) => [l, inlineHtml(q.tx.options[l])]);
+  const c = (q && q.choices) || {};
+  return Object.keys(c).map((k) => [k, String(c[k] ?? '')]);
 }
 
 /** Typed answer against the key: "3/4" and "0.75" are the same number. (The check app.js has always made.) */
@@ -162,6 +179,7 @@ const svg = (d, w = 10, sw = 3.4) => `<svg aria-hidden="true" width="${w}" heigh
  * @param {(rect:{x:number,y:number,w:number,h:number}) => ({move:(dx:number,dy:number)=>void, end:()=>void}|null)} [deps.grabInk]
  *        takes the board objects whose centre is inside the card's rect; move(dx, dy) is the offset from where the grab began
  * @param {(el:Element) => void} deps.renderMath
+ * @param {(id:string) => void} [deps.openTxCheck]  opens the check screen on this question (the link on a photo held back)
  * @param {(s:string) => void} deps.toast
  */
 export function createSolveMath(deps) {
@@ -185,7 +203,9 @@ export function createSolveMath(deps) {
   try { timerHidden = deps.storage.getItem('tira.s1ClockHidden') === '1'; } catch { /* shown */ }
 
   const q = () => S && S.q;
-  const vals = () => { if (S && S.grid) return []; const c = (S && S.q.choices) || {}; return Object.keys(c).map((k) => [k, String(c[k] ?? '')]); };
+  const vals = () => { if (S && S.grid) return []; return S ? optionList(S.q, S.showPhoto) : []; };
+  /** The photo is what the card shows: a NUET question whose text may not be shown, or one he flipped to the photo. */
+  const photoView = () => !!S && !!S.q.photo && !textView(S.q, S.showPhoto);
   const isStack = () => !!S && !S.grid && (S.forceStack || optionsStacked(vals().map((v) => v[1])));
   const isCrossed = (l) => S.xCrossed.has(l) || S.inkCrossed.has(l);
   const isTried = (l) => S.tried.includes(l);
@@ -203,7 +223,7 @@ export function createSolveMath(deps) {
     return out;
   }
   function place() {
-    const w = S ? cardWidth(fs, isStack(), !!S.q.photo) : 560;
+    const w = S ? cardWidth(fs, isStack(), photoView()) : 560;
     root.style.width = w + 'px';
     const p = pos || { x: -Math.round(w / 2), y: -240 };
     root.style.left = Math.round(p.x) + 'px';
@@ -249,12 +269,17 @@ export function createSolveMath(deps) {
   }
   function renderBody() {
     const Q = S.q, body = root.querySelector('.s1Body');
+    body.style.flexWrap = '';
     root.querySelector('.s1FsN').textContent = fs;
-    if (Q.photo) {
+    if (photoView()) {
       // An image-only source shows its crop (ARCHITECTURE.md D1): the photo sits where the question text would.
       body.innerHTML = Q.diagramHtml || '';
       const img = body.querySelector('img');
       if (img) { img.className = 's1Photo'; img.style.maxHeight = Math.round(520 * cardWidth(fs, false, true) / 560) + 'px'; img.draggable = false; }
+    } else if (textView(Q, S.showPhoto)) {
+      // Transcribed text (prose, or math he has accepted): the passage above the stem, as plain text for now (S2 replaces it).
+      body.innerHTML = `<div style="flex:1;min-width:0">${Q.tx.passage ? `<div class="s1Pass" style="font:400 ${Math.max(13, fs - 2)}px Fredoka, sans-serif;line-height:1.45">${paragraphsHtml(Q.tx.passage)}</div>` : ''}<div class="s1Q" style="font:500 ${fs}px Fredoka, sans-serif;line-height:1.4">${paragraphsHtml(Q.tx.text)}</div></div>`;
+      deps.renderMath(body);
     } else {
       // A picture or an svg can be dragged out onto the board (the same copy the old card had). A table is just shown.
       const dragFig = /<(img|svg)\b/i.test(Q.diagramHtml || '');
@@ -268,8 +293,24 @@ export function createSolveMath(deps) {
         body.style.flexWrap = 'wrap'; body.appendChild(t); deps.renderMath(t);
       }
     }
+    txRow(body);
     place();
     renderOpts(); renderFoot(); renderInk(); paintStar();
+  }
+  /** A NUET question with a transcription: a small toggle photo / text, or, while the text is held back, a link to the check screen. */
+  function txRow(body) {
+    const Q = S.q;
+    if (!Q.photo || !Q.tx) return;
+    const row = document.createElement('div');
+    row.className = 's1TxRow';
+    const btn = (label, title, on) => { const b = document.createElement('button'); b.type = 'button'; b.className = 's1TxBtn s1-hit'; b.textContent = label; b.title = title; b.addEventListener('click', on); return b; };
+    if (Q.tx.shown) {
+      row.appendChild(btn(S.showPhoto ? 'text' : 'photo', S.showPhoto ? 'Back to the text' : 'See the original photo', () => { S.showPhoto = !S.showPhoto; S.forceStack = false; renderBody(); }));
+    } else if (deps.openTxCheck) {
+      row.appendChild(btn('check transcription', 'This photo has a text version that nobody has looked at yet', () => deps.openTxCheck(Q.id)));
+    }
+    body.style.flexWrap = 'wrap';
+    body.appendChild(row);
   }
   function renderOpts() {
     if (!S) return;
@@ -312,7 +353,7 @@ export function createSolveMath(deps) {
       if (isTried(l) && !isCrossed(l)) return;
       toggleCross(l);
     }));
-    if (!S.q.photo) { deps.renderMath(el); fitCheck(); }
+    if (!photoView()) { deps.renderMath(el); fitCheck(); }
   }
   /** A friend's pick, from the room: their initial on the option, ringed green or red once they have checked. */
   function peerBadge(l) {
@@ -326,7 +367,7 @@ export function createSolveMath(deps) {
    * does not fit, go to stacked rows (and stay there for this question and size).
    */
   function fitCheck() {
-    if (!S || S.grid || S.q.photo || S.forceStack || isStack()) return;
+    if (!S || S.grid || photoView() || S.forceStack || isStack()) return;
     const me = S;
     const over = () => {
       const el = root.querySelector('.s1Opts');
@@ -639,7 +680,7 @@ export function createSolveMath(deps) {
     /** Open a question on this page. Call after its board is loaded. */
     show(question, opts = {}) {
       clearInterval(tick); holdStop();
-      S = { q: question, run: opts.run || null, grid: isGridIn(question), val: opts.val || '', wrongNow: false, forceStack: false, peer: null, sendT: 0, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
+      S = { q: question, run: opts.run || null, grid: isGridIn(question), val: opts.val || '', wrongNow: false, forceStack: false, peer: null, sendT: 0, showPhoto: false, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
         xCrossed: new Set(), crossedAt: new Map(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0, pausedAt: 0, pausedMs: 0 };
       if (opts.pick) S.pick = opts.pick;
       (opts.xCrossed || []).forEach((l) => S.xCrossed.add(l));
