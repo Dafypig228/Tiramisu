@@ -396,6 +396,70 @@ expect('paused time does not count toward the question',
   solveMod.elapsedMs({ t0: 1000, tEnd: 0, pausedAt: 0, pausedMs: 0 }, 11000) === 10000
   && solveMod.elapsedMs({ t0: 1000, tEnd: 0, pausedAt: 5000, pausedMs: 0 }, 99000) === 4000
   && solveMod.elapsedMs({ t0: 1000, tEnd: 21000, pausedAt: 0, pausedMs: 8000 }, 99000) === 12000);
+// the tab going away: the question-bank clock stops and comes back; a pause he asked for stays
+{
+  const C = { t0: 0, tEnd: 0, pausedAt: 0, pausedMs: 0 };
+  solveMod.clockPause(C, 10000, true);
+  expect('a hidden tab stops the bank clock', solveMod.elapsedMs(C, 50000) === 10000);
+  solveMod.clockResume(C, 30000, true);
+  expect('coming back starts it again and the time away does not count', solveMod.elapsedMs(C, 35000) === 15000);
+  solveMod.clockPause(C, 40000, false);
+  solveMod.clockResume(C, 45000, true);
+  expect('a pause he asked for is not undone by the tab coming back', C.pausedAt === 40000);
+}
+
+// the set of 5, the three that come back, the reveal (src/desk/set-run.js)
+const setRun = await import(pathToFileURL(join(root, 'src/desk/set-run.js')).href);
+{
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const pool = Array.from({ length: 12 }, (_, i) => ({ id: 'q' + i }));
+  const prog = { q0: { solved: true }, q1: { wrong: true, wrongCount: 1 }, q2: { wrong: true }, q3: { solved: true }, q4: { wrongCount: 2, solved: true } };
+  const ids = setRun.pickSet(pool, prog, 5, rnd);
+  expect('a set is five different questions', ids.length === 5 && new Set(ids).size === 5);
+  expect('not-tried questions come first', ids.every((id) => !['q0', 'q1', 'q2', 'q3', 'q4'].includes(id)));
+  const ids2 = setRun.pickSet(pool.slice(0, 7), prog, 5, rnd);
+  expect('when there are not enough new ones, wrong ones come next, then the rest',
+    ids2.length === 5 && ids2.slice(0, 2).every((id) => ['q5', 'q6'].includes(id)) && ids2.slice(2, 4).every((id) => ['q1', 'q2'].includes(id)));
+  expect('a short list gives a short set', setRun.pickSet(pool.slice(0, 3), {}, 5, rnd).length === 3);
+
+  const mk = (id, seq, ms) => { const r = setRun.newRec(id); seq.forEach((v) => setRun.recPick(r, v)); r.ms = ms; return r; };
+  const five = [mk('a', ['B'], 70000), mk('b', ['B', 'D', 'C'], 80000), mk('c', ['A'], 60000), mk('d', ['A'], 160000), mk('e', ['E'], 90000)];
+  const rv = setRun.pickReview(five, rnd);
+  expect('three come back, in set order', rv.length === 3 && rv.map((r) => r.id).join() === ['b', 'd'].concat(rv.map((r) => r.id).filter((x) => !['b', 'd'].includes(x))).sort((x, y) => 'abcde'.indexOf(x) - 'abcde'.indexOf(y)).join());
+  expect('the one he changed is "changed", the longest is "slowest", the rest is random',
+    rv.find((r) => r.id === 'b').reason === 'changed' && rv.find((r) => r.id === 'd').reason === 'slowest' && rv.filter((r) => r.reason === 'random').length === 1);
+  expect('the lines come from the data: the story of the picks, the time against the median of the others',
+    rv.find((r) => r.id === 'b').why === 'You went B → D → C' && rv.find((r) => r.id === 'd').why === '2:40 here · others about 1:15'
+    && rv.find((r) => r.reason === 'random').why === 'Random, so the review stays blind');
+  expect('a hover says why', rv.find((r) => r.id === 'b').hover === 'changed your answer twice');
+  const none = setRun.pickReview([mk('a', ['A'], 5000), mk('b', ['B'], 9000), mk('c', ['C'], 7000)], rnd);
+  expect('with nothing changed it is the slowest, then random', none.length === 3 && none.find((r) => r.id === 'b').reason === 'slowest');
+  expect('an unpick is not a change of mind', setRun.changesOf(mk('a', ['A', null, 'A'], 1)) === 0 && setRun.changeLine(['A']) === '');
+  expect('median of an even count is the middle pair', setRun.median([60000, 80000, 90000, 160000]) === 85000 && setRun.median([]) === 0);
+  expect('time reads as m:ss', setRun.fmtMs(160000) === '2:40' && setRun.fmtMs(0) === '0:00');
+
+  const r = setRun.newRec('a');
+  setRun.recEnter(r, 1000); setRun.recHide(r, 11000); setRun.recShow(r, 21000);
+  setRun.recHide(r, 30000); setRun.recLeave(r, 40000);
+  expect('time away is logged (how long and how many times) while the question keeps counting',
+    r.ms === 39000 && r.awayMs === 20000 && r.awayN === 2 && setRun.recMs(r, 99999) === 39000);
+  const r2 = setRun.newRec('b'); setRun.recEnter(r2, 1000);
+  expect('time on a question includes the stretch in progress', setRun.recMs(r2, 6000) === 5000);
+  expect('a set past its pace is overtime', setRun.overtime(5 * 96000, 5, 'sat') && !setRun.overtime(5 * 90000, 5, 'sat'));
+
+  const qm = { id: 'm', answer: 'C', choices: { A: '1', B: '2', C: '3' } }, qg = { id: 'g', type: 'gridin', answer: '3/4' };
+  expect('right is right for a letter and for a typed number, a blank is not',
+    setRun.isRight(qm, 'C') && !setRun.isRight(qm, 'B') && !setRun.isRight(qm, null) && setRun.isRight(qg, '0.75') && !setRun.isRight(qg, ''));
+  expect('what reviewing did', setRun.outcomeOf(false, true) === 'W→R' && setRun.outcomeOf(true, false) === 'R→W' && setRun.outcomeOf(true, true) === 'R→R' && setRun.outcomeOf(false, false) === 'W→W');
+  const t = setRun.tally([{ firstOk: true, brOk: null }, { firstOk: false, brOk: true }, { firstOk: true, brOk: false }, { firstOk: false, brOk: false }, { firstOk: true, brOk: true }]);
+  expect('W→R and R→W are counted over the ones that came back', t.total === 5 && t.right === 3 && t.wToR === 1 && t.rToW === 1);
+  expect('the summary line', setRun.summaryLine(t) === '3/5 first pass · W→R 1 · R→W 1');
+  const saved = JSON.parse(JSON.stringify({ v: 1, phase: 'play', ids: ['a', 'b'], cur: 9, recs: { a: { ...setRun.newRec('a'), since: 5, hiddenAt: 6 }, b: setRun.newRec('b') } }));
+  const back = setRun.sanitize(saved);
+  expect('a saved set comes back without the time the page was closed', back && back.recs.a.since === 0 && back.recs.a.hiddenAt === 0 && back.cur === 1);
+  expect('a broken saved set is not resumed', setRun.sanitize({ v: 1, phase: 'play', ids: ['a'], recs: {} }) === null && setRun.sanitize(null) === null && setRun.sanitize({ v: 2 }) === null);
+}
+
 expect('LaTeX options are measured by what they show (3/4, 6√2, 22% fit a row)',
   solveMod.visibleLength('$\\frac{3}{4}$') === 3 && solveMod.visibleLength('$6\\sqrt{2}$') === 3 && solveMod.visibleLength('$22\\%$') === 3
   && !solveMod.optionsStacked(['$\\frac{3}{4}$', '$6\\sqrt{2}$', '$22\\%$', '$\\$20.50$']));

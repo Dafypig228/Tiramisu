@@ -1,7 +1,7 @@
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
 import { DEFAULT_SETTINGS, initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
 import {
-  bindExtras, bindUndo, bindUndoExtra, closeUndo, holdUndo, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
+  bindExtras, bindUndo, bindUndoExtra, closeUndo, holdUndo, readBoardOf, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
   open as openBoard, pushUndo, redo, saveWorkspace, setObjects, storageKeys, undo,
 } from './src/desk/board.js';
 import { getBounds, hitTest } from './src/desk/canvas.js';
@@ -16,6 +16,7 @@ import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
 import { createSolveMath } from './src/desk/solve-math.js';
+import { createSetRun } from './src/desk/set-run.js';
 import { examIndexes, examLabel, examOf, examQuestions, inExam, readExam, topicShort, writeExam } from './src/world/exam.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from './src/world/nuet.js';
 // accounts + sync (new behaviour lives in core/; app.js only wires it)
@@ -1002,7 +1003,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     renderPhotos();
     renderBoard();
     /* ==================== NUET: S1 solving page ==================== */
-    if (q.id !== 'empty') { solve.show(q); if (answerState && answerState.qid === q.id) paintAnswer(); } else solve.hide(); // SAT and NUET share the one card
+    if (q.id !== 'empty') { solve.show(q, setRun.showOpts(q)); if (answerState && answerState.qid === q.id) paintAnswer(); } else solve.hide(); // SAT and NUET share the one card
     /* END NUET */
     if (!fromRemote && !forceReload) broadcastBoard(true);
     else snapshotSynced();
@@ -3033,6 +3034,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     if (document.getElementById('qPickerBackdrop').classList.contains('show')) renderPicker();
   }
   function stepCollection(dir) {
+    if (setRun.active()) return; // a set has its own slots
     const col = collectionIdx();
     if (!col.length) { toast('This collection is empty'); return; }
     let next;
@@ -3596,6 +3598,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     await Promise.race([accountPulled, new Promise(r => setTimeout(r, 6000))]);
     setTool(settings.defaultTool || 'pen');
     await switchQuestion(firstOfExam());
+    setRun.resume(); // a set he left unfinished picks up where it was
 
     if (startRoom !== 'LOCAL') {
       await joinRoom(startRoom, localStorage.getItem('sat_wb_host_' + startRoom) === clientId);
@@ -3822,7 +3825,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     $('qpList').querySelectorAll('.qtile').forEach(b => b.onclick = () => { closeQPicker(); switchQuestion(Number(b.dataset.i)); });
   }
   function afterFilter() { renderPicker(); renderQuestionBrowser(); updateNavText(); }
-  function openQPicker() { closeMenus(); renderPicker(); pickerBd.classList.add('show'); const cur = $('qpList').querySelector('.qtile.cur'); if (cur) cur.scrollIntoView({ block: 'center' }); if (!('ontouchstart' in window)) $('qpJump').focus(); }
+  function openQPicker() { if (setRun.active()) return; closeMenus(); renderPicker(); pickerBd.classList.add('show'); const cur = $('qpList').querySelector('.qtile.cur'); if (cur) cur.scrollIntoView({ block: 'center' }); if (!('ontouchstart' in window)) $('qpJump').focus(); }
   function closeQPicker() { pickerBd.classList.remove('show'); $('qpJump').value = ''; }
   $('openQuestionsBtn').onclick = () => pickerBd.classList.contains('show') ? closeQPicker() : openQPicker();
   $('qpClose').onclick = closeQPicker;
@@ -4419,6 +4422,48 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   });
   bindUndoExtra({ get: () => solve.getPos(), set: (v) => solve.setPos(v) }); // undo/redo put the card back with its ink
   /* END NUET */
+
+  /* ==================== SET OF 5, BLIND REVIEW, REVEAL ==================== */
+  // The flow is src/desk/set-run.js. It drives the S1 card through a "run" and asks switchQuestion (showOpts) what the card should be.
+  let savedInk = null;
+  const setRun = createSetRun({
+    storage: localStorage, bar: $('barTL'), startAfter: $('nextQBtn'),
+    pool: () => collectionIdx().map(i => QUESTIONS[i]),
+    indexOf: (id) => QUESTIONS.findIndex(q => q.id === id),
+    question: (id) => QUESTIONS.find(q => q.id === id) || null,
+    progress: () => progress,
+    goTo: (idx) => switchQuestion(idx),
+    currentIndex: () => currentIndex,
+    flush: () => saveWorkspace(),
+    exam: () => currentExam,
+    solve,
+    ink: {
+      on: (c) => { if (savedInk === null) savedInk = inkColor; inkColor = c; applyMyColorVars(); },
+      off: () => { if (savedInk !== null) { inkColor = savedInk; savedInk = null; applyMyColorVars(); } },
+    },
+    // His first-pass answer is his first try, and it is recorded once the answers open: quiet, and as a first try of its own.
+    record: (q, ok, shown) => { missedThisVisit = false; recordAnswer(q, ok, shown, true); },
+    saveProgress: (id, patch) => { progress[id] = { ...(progress[id] || {}), ...patch }; localStorage.setItem('sat_wb_progress', JSON.stringify(progress)); syncProfileToSupabase(); },
+    // A small picture of a question's ink, drawn by the board's own renderer (the same hook the replay uses).
+    inkThumb: async (id, w, h) => {
+      const rec = await readBoardOf(id);
+      const src = ((rec && rec.objects) || []).filter(o => !o.optMark && !['pin', 'image', 'grid', 'gpt'].includes(o.type));
+      if (!src.length) return null;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      src.forEach(o => { try { const b = getBounds(o); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); } catch {} });
+      if (!isFinite(x0)) return null;
+      const bw = Math.max(40, x1 - x0), bh = Math.max(40, y1 - y0), k = Math.min(w / bw, h / bh);
+      const list = src.map(o => o.type === 'stroke' ? { ...o, width: Math.max(o.width || 3, 1.7 / k) } : o); // a hair line stays a line at this size
+      const dpr = 2, cv = document.createElement('canvas'); cv.width = w * dpr; cv.height = h * dpr;
+      const g = cv.getContext('2d');
+      g.setTransform(dpr * k, 0, 0, dpr * k, dpr * ((w - bw * k) / 2 - x0 * k), dpr * ((h - bh * k) / 2 - y0 * k));
+      window.__satReplayObjs = list;
+      try { renderBoard(g, true); } finally { window.__satReplayObjs = null; }
+      return cv;
+    },
+    renderMath, toast,
+  });
+  /* END SET */
 
   /* ==================== P2 PAUSE MENU ==================== */
   // The menu itself is src/desk/pause.js. Here it only gets handed what it needs

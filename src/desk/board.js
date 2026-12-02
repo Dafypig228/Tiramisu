@@ -379,6 +379,21 @@ export async function loadWorkspace() {
   return rec;
 }
 
+/**
+ * Another question's saved board, read without opening it (the end-of-set
+ * thumbnails). Same room as the open surface; null when there is none.
+ * @param {string} id
+ * @returns {Promise<Object|null>}
+ */
+export async function readBoardOf(id) {
+  const s = surface();
+  for (const k of storageKeys({ kind: 'card', id, room: (s && s.room) || 'LOCAL' })) {
+    const rec = await idbGet(k);
+    if (rec) return rec;
+  }
+  return null;
+}
+
 /* ------------------------------------------------------------------ *
  * Undo.
  *

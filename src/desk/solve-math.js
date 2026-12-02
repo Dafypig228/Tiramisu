@@ -99,6 +99,18 @@ const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&
 export function elapsedMs(S, now = Date.now()) {
   return Math.max(0, (S.tEnd || S.pausedAt || now) - S.t0 - (S.pausedMs || 0));
 }
+/** Stop the clock at `now` (a pause he asked for, or the tab going away: `auto`). */
+export function clockPause(S, now = Date.now(), auto = false) {
+  if (!S || S.tEnd || S.pausedAt) return false;
+  S.pausedAt = now; S.autoPaused = !!auto;
+  return true;
+}
+/** Start it again. With `onlyAuto`, a pause he asked for stays. */
+export function clockResume(S, now = Date.now(), onlyAuto = false) {
+  if (!S || S.tEnd || !S.pausedAt || (onlyAuto && !S.autoPaused)) return false;
+  S.pausedMs = (S.pausedMs || 0) + (now - S.pausedAt); S.pausedAt = 0; S.autoPaused = false;
+  return true;
+}
 const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const ICON = {
   x: 'M6 6l12 12M18 6L6 18',
@@ -109,6 +121,28 @@ const ICON = {
   eyeOff: 'M3 3l18 18M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-2.7 3.3M6.4 6.4C4.2 7.9 3 12 3 12s4 6 9 6a8.7 8.7 0 0 0 4.2-1.1',
 };
 const svg = (d, w = 10, sw = 3.4) => `<svg aria-hidden="true" width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"></path></svg>`;
+
+/**
+ * A "run" changes what the card is for. The question bank (no run) checks each
+ * answer. In a set, Blind Review and the reveal (src/desk/set-run.js) the card
+ * only records picks and says nothing about right or wrong until the reveal.
+ * @typedef {Object} Run
+ * @property {'set'|'br'|'reveal'} kind
+ * @property {string} chip                 text of the chip (Q3, "Q2 · 1 of 3")
+ * @property {string} [chipBg]
+ * @property {string} [chipFg]
+ * @property {string} [note]               small text after the chip
+ * @property {string} foot                 the line at the bottom
+ * @property {{label: string, onClick: () => void}|null} main     the gold button
+ * @property {{label: string, onClick: () => void}|null} [second] a plain button beside it
+ * @property {(v: string|null) => void} onPick   he picked, unpicked, or typed: the pick (or typed value) now
+ * @property {(() => {text: string, cls?: string}|null)} [clock]  the set's clock; null = no clock pill
+ * @property {boolean} [locked]            reveal: nothing can be picked or crossed
+ * @property {'br'} [pickStyle]            Blind Review draws a pick in the second ink colour
+ * @property {Object<string,{t:string,c:string,bad?:boolean}>} [tags]  reveal: a tag under an option
+ * @property {string} [rightL]             reveal: the right option
+ * @property {{t:string,c:string,ok:boolean}} [gridTag]   reveal: what to say under a typed answer
+ */
 
 /**
  * @param {Object} deps
@@ -182,7 +216,7 @@ export function createSolveMath(deps) {
     root.innerHTML = `
       <div class="s1Head">
         <button type="button" class="s1Grip s1-hit" title="Drag to move the card · double-click to put it back" aria-label="Move the card"><svg aria-hidden="true" width="10" height="16" viewBox="0 0 10 16" fill="#B9A08A"><circle cx="2.5" cy="3" r="1.5"/><circle cx="7.5" cy="3" r="1.5"/><circle cx="2.5" cy="8" r="1.5"/><circle cx="7.5" cy="8" r="1.5"/><circle cx="2.5" cy="13" r="1.5"/><circle cx="7.5" cy="13" r="1.5"/></svg></button>
-        <span class="s1Chip">${Q.photo ? esc(topicShort(Q)) + ' · ' + esc(String(Q.num || '').replace('#', 'Q')) : esc(String(Q.num || ''))}</span>
+        <span class="s1Chip"${S.run && S.run.chipBg ? ` style="background:${S.run.chipBg};color:${S.run.chipFg || 'inherit'}"` : ''}>${S.run ? esc(S.run.chip) : Q.photo ? esc(topicShort(Q)) + ' · ' + esc(String(Q.num || '').replace('#', 'Q')) : esc(String(Q.num || ''))}</span>${S.run && S.run.note ? `<span class="s1Note">${esc(S.run.note)}</span>` : ''}
         <span class="s1Aa"><span class="s1AaL">A<span>a</span></span>
           <button type="button" class="s1Btn s1-hit" data-fs="-1" aria-label="Smaller text">−</button>
           <span class="s1FsN"></span>
@@ -246,14 +280,17 @@ export function createSolveMath(deps) {
     el.style.cssText = `display:flex;flex-direction:${stack ? 'column' : 'row'};gap:${stack ? 7 : 8}px;margin-top:16px`;
     const ans = S.q.answer, fx = S.fx; S.fx = null;
     el.innerHTML = list.map(([l, v]) => {
-      const tried = isTried(l), right = !!S.status && l === ans;
-      const x = (isCrossed(l) || tried) && !right, p = l === S.pick && !right;
+      const run = S.run, rt = run && run.tags && run.tags[l], bad = !!(rt && rt.bad);
+      const tried = isTried(l), right = run ? (run.kind === 'reveal' && l === run.rightL) : (!!S.status && l === ans);
+      const x = (isCrossed(l) || tried) && !right && !bad, p = (l === S.pick || bad) && !right;
       let tag = '', tagC = '#8A6A52';
+      if (rt) { tag = rt.t; tagC = rt.c; }
       if (tried) { tag = l === S.first ? 'first try ✗' : 'not this one'; tagC = '#C2452D'; }
-      if (right) { tag = S.status === 'shown' ? 'answer' : (S.first === ans || !S.first ? 'right · 1st try' : 'right'); tagC = '#4E7A2E'; }
+      if (right && !run) { tag = S.status === 'shown' ? 'answer' : (S.first === ans || !S.first ? 'right · 1st try' : 'right'); tagC = '#4E7A2E'; }
       const anim = fx && fx.l === l ? `s1${fx.kind} .${fx.kind === 'Right' ? 42 : fx.kind === 'Wrong' ? 44 : 26}s cubic-bezier(.22,.8,.3,1)` : 'none';
-      const bg = right ? '#E4F0D6' : p ? '#F6E6D0' : x ? '#F7EFE4' : '#FFF9F0';
-      const dot = right ? '#A8C98E' : p ? '#4A2E1E' : 'transparent';
+      const brP = !!(run && run.pickStyle === 'br');
+      const bg = right ? '#E4F0D6' : bad ? '#F7DDD5' : p ? (brP ? '#FBE3DC' : '#F6E6D0') : x ? '#F7EFE4' : '#FFF9F0';
+      const dot = right ? '#A8C98E' : bad ? '#D2553F' : p ? (brP ? '#D2553F' : '#4A2E1E') : 'transparent';
       const bd = x ? '#C9B29A' : '#4A2E1E', fg = x ? '#A08670' : '#2A1D16';
       // picked stays in its place: no turn, no overlap; a gold fill, a heavier outline (inset, so nothing moves) and a filled dot
       const sh = x ? 'none' : (p ? '0 3px 0 #4A2E1E, inset 0 0 0 1.5px #4A2E1E' : right ? '0 3px 0 #4A2E1E' : '0 2px 0 #4A2E1E');
@@ -263,7 +300,7 @@ export function createSolveMath(deps) {
       return `<span class="s1Opt" data-opt="${esc(l)}" style="flex:${stack ? 'none' : '1'};min-height:${optH}px;padding:${stack ? '6px 30px 6px 10px' : '0'};border:2px solid ${bd};background:${bg};box-shadow:${sh};opacity:${x ? 0.62 : 1};transform:${tf};animation:${anim};flex-direction:${stack ? 'row' : 'column'};justify-content:${stack ? 'flex-start' : 'center'};gap:${stack ? 10 : 2}px">
         <button type="button" class="s1Let s1-hit" data-pick="${esc(l)}" aria-label="Pick ${esc(l)}" title="Pick ${esc(l)}" style="position:${stack ? 'static' : 'absolute'};width:${stack ? 22 : 18}px;height:${stack ? 22 : 18}px;border:1.5px solid ${bd};background:${dot};color:${letFg}">${bare ? '' : esc(l)}</button>
         <span class="s1OT" style="margin-top:${stack || bare ? 0 : 6}px;font:${p || right ? 600 : 500} ${bare ? Math.round(ofs * 1.15) : ofs}px Fredoka, sans-serif;color:${fg};text-decoration:${x && !bare ? 'line-through' : 'none'}">${bare ? esc(l) : v}</span>
-        <button type="button" class="s1X s1-hit" data-x="${esc(l)}" title="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" aria-label="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" style="background:${x ? '#F6E6D0' : '#FFF9F0'};opacity:${x ? 1 : ''}">${svg(x ? ICON.back : ICON.x)}</button>
+        <button type="button" class="s1X s1-hit" data-x="${esc(l)}"${run && run.locked ? ' hidden' : ''} title="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" aria-label="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" style="background:${x ? '#F6E6D0' : '#FFF9F0'};opacity:${x ? 1 : ''}">${svg(x ? ICON.back : ICON.x)}</button>
         <span class="s1Tag" style="position:${stack ? 'static' : 'absolute'};margin-left:${stack ? 'auto' : 0};color:${tagC}">${esc(tag)}</span>${peerBadge(l)}
       </span>`;
     }).join('');
@@ -271,7 +308,7 @@ export function createSolveMath(deps) {
     el.querySelectorAll('.s1X').forEach((b) => b.addEventListener('click', (e) => {
       e.stopPropagation();
       const l = b.dataset.x;
-      if (S.status && l === S.q.answer) return;
+      if (S.run ? S.run.locked : (S.status && l === S.q.answer)) return;
       if (isTried(l) && !isCrossed(l)) return;
       toggleCross(l);
     }));
@@ -317,7 +354,8 @@ export function createSolveMath(deps) {
       inp.addEventListener('input', () => {
         S.val = inp.value; S.wrongNow = false;
         clearTimeout(S.sendT);
-        const me = S; S.sendT = setTimeout(() => { if (S === me && !S.status) deps.setAnswer({ val: me.val, result: null }); }, 300);
+        const me = S;
+        S.sendT = setTimeout(() => { if (S !== me || S.status) return; if (S.run) S.run.onPick(me.val.trim() || null); else deps.setAnswer({ val: me.val, result: null }); }, S.run ? 700 : 300);
         paintGrid(); paintMain();
       });
       inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); check(); } if (e.key !== 'Escape') e.stopPropagation(); });
@@ -327,9 +365,10 @@ export function createSolveMath(deps) {
   function paintGrid() {
     const inp = root.querySelector('.s1GridIn'), tag = root.querySelector('.s1GridTag');
     if (!inp || !S) return;
-    const st = S.status, Q = S.q;
+    const st = S.status, Q = S.q, run = S.run;
     inp.style.font = `500 ${fs}px Fredoka, sans-serif`;
-    inp.disabled = !!st;
+    inp.disabled = !!st || !!(run && run.locked);
+    if (run && run.gridTag) { inp.classList.toggle('right', run.gridTag.ok); inp.classList.toggle('wrong', !run.gridTag.ok); tag.textContent = run.gridTag.t; tag.style.color = run.gridTag.c; return; }
     inp.classList.toggle('right', st === 'right' || st === 'shown');
     inp.classList.toggle('wrong', !!S.wrongNow && !st);
     let t = '', c = '#8A6A52';
@@ -347,7 +386,7 @@ export function createSolveMath(deps) {
   }
   function paintMain() {
     const m = root.querySelector('.s1Main');
-    if (m && S) m.style.opacity = !S.status && !(S.grid ? S.val.trim() : S.pick) ? 0.55 : 1;
+    if (m && S && !S.run) m.style.opacity = !S.status && !(S.grid ? S.val.trim() : S.pick) ? 0.55 : 1;
   }
   function checkGrid() {
     const Q = S.q, val = S.val.trim();
@@ -367,6 +406,7 @@ export function createSolveMath(deps) {
     renderOpts(); renderFoot(); paintClock();
   }
   function foot() {
+    if (S.run) return S.run.foot;
     const Q = S.q, st = S.status, tried = S.tried.length;
     if (st === 'right') return S.first === Q.answer ? 'Right on the first try.' : 'Right. Your first try is saved too.';
     if (st === 'shown') return 'Answer shown. Your tries are saved.';
@@ -381,6 +421,16 @@ export function createSolveMath(deps) {
     const f = root.querySelector('.s1Foot');
     const stack = isStack();
     f.style.marginTop = (stack ? 16 : 24) + 'px';
+    if (S.run) { // a set, Blind Review or the reveal: no Check, no hint, no Show answer
+      const r = S.run;
+      f.innerHTML = `<span class="s1FootT" style="color:#8A6A52">${esc(r.foot)}</span>
+        ${r.second ? `<button type="button" class="s1Show s1Press s1-hit">${esc(r.second.label)}</button>` : ''}
+        ${r.main ? `<button type="button" class="s1Main s1Press s1-hit">${esc(r.main.label)}<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>` : ''}`;
+      const m = f.querySelector('.s1Main'); if (m) m.addEventListener('click', r.main.onClick);
+      const sc = f.querySelector('.s1Show'); if (sc) sc.addEventListener('click', r.second.onClick);
+      root.querySelector('.s1Hint').hidden = true;
+      return;
+    }
     f.innerHTML = `<span class="s1FootT" style="color:${tried && !st ? '#C2452D' : '#8A6A52'}">${esc(foot())}</span>
       ${hasHint && !st && !S.hintOpen ? '<button type="button" class="s1Hold s1-hit" title="Hold to open a hint"><span class="s1HoldFill"></span><span style="position:relative">Hint · hold</span></button>' : ''}
       ${!st && tried ? '<button type="button" class="s1Show s1Press s1-hit">Show answer</button>' : ''}
@@ -407,16 +457,21 @@ export function createSolveMath(deps) {
     fs = v; try { deps.storage.setItem(FS_KEY, String(v)); } catch { /* ok */ }
     if (S) { S.forceStack = false; renderBody(); }
   }
+  /** A pick changed: the room hears it in the bank; a run keeps it to itself (answers stay closed). */
+  function say(patch) {
+    if (S.run) S.run.onPick(patch.pick === undefined ? null : patch.pick);
+    else deps.setAnswer(patch);
+  }
   function choose(l) {
-    if (!S || S.status || isTried(l)) return;
+    if (!S || S.status || isTried(l) || (S.run && S.run.locked)) return;
     if (S.pick === l) { // picking the picked one again lets go of it (and the room hears it like a pick)
       S.pick = null; S.fx = { l, kind: 'Sink' };
-      deps.setAnswer({ pick: null, result: null });
+      say({ pick: null, result: null });
       renderOpts(); renderFoot(); return;
     }
     S.pick = l; S.fx = { l, kind: 'Sink' };
     if (S.xCrossed.has(l)) S.xCrossed.delete(l);
-    deps.setAnswer({ pick: l, result: null });
+    say({ pick: l, result: null });
     renderOpts(); renderFoot();
   }
   /** Cross an option out, or bring it back (and take its pen marks off the board). */
@@ -426,12 +481,13 @@ export function createSolveMath(deps) {
       if (S.inkCrossed.has(l)) { deps.removeInk((o) => o.optMark !== l, !fromStroke); S.inkCrossed.delete(l); }
     } else {
       S.xCrossed.add(l); S.crossedAt.set(l, Date.now());
-      if (S.pick === l) { S.pick = null; deps.setAnswer({ pick: null, result: null }); }
+      if (S.pick === l) { S.pick = null; say({ pick: null, result: null }); }
     }
     renderOpts(); renderFoot();
   }
   function check() {
     if (!S) return;
+    if (S.run) { if (S.run.main) S.run.main.onClick(); return; } // Enter is "Next" in a run
     if (S.status) { deps.next(); return; }
     if (S.grid) { checkGrid(); return; }
     const pick = S.pick, Q = S.q;
@@ -521,13 +577,27 @@ export function createSolveMath(deps) {
     S.tEnd = now;
   }
   function togglePause() {
-    if (!S || S.tEnd) return;
+    if (!S || S.tEnd || S.run) return;
     const now = Date.now();
-    if (S.pausedAt) { S.pausedMs += now - S.pausedAt; S.pausedAt = 0; } else S.pausedAt = now;
+    if (S.pausedAt) clockResume(S, now); else clockPause(S, now, false);
     paintClock();
   }
+  // The clock does not run while the tab is hidden (question bank only; a set keeps counting and logs the time away).
+  document.addEventListener('visibilitychange', () => {
+    if (!S || S.run || S.tEnd) return;
+    if (document.visibilityState === 'hidden') clockPause(S, Date.now(), true); else clockResume(S, Date.now(), true);
+    paintClock();
+  });
   function paintClock() {
     if (!S) { clockEl.style.display = 'none'; return; }
+    if (S.run) { // a set shows its own total; Blind Review and the reveal show none
+      const c = S.run.clock && S.run.clock();
+      clockEl.classList.remove('paused'); clockEl.classList.toggle('s1-set', !!c && c.cls !== 'plain'); clockEl.classList.toggle('s1-over', !!c && c.cls === 'over');
+      clockEl.style.display = c ? '' : 'none';
+      if (c) clockEl.innerHTML = `<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M12 9v4l2 2M10 2h4"/></svg><span class="s1ClockT">${esc(c.text)}</span>`;
+      return;
+    }
+    clockEl.classList.remove('s1-set', 's1-over');
     clockEl.style.display = '';
     const t = fmt(elapsedMs(S)), paused = !!S.pausedAt, over = !!S.tEnd;
     clockEl.classList.toggle('paused', paused);
@@ -567,20 +637,28 @@ export function createSolveMath(deps) {
     /** Is the S1 card the one on screen? */
     active: () => !!S,
     /** Open a question on this page. Call after its board is loaded. */
-    show(question) {
+    show(question, opts = {}) {
       clearInterval(tick); holdStop();
-      S = { q: question, grid: isGridIn(question), val: '', wrongNow: false, forceStack: false, peer: null, sendT: 0, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
+      S = { q: question, run: opts.run || null, grid: isGridIn(question), val: opts.val || '', wrongNow: false, forceStack: false, peer: null, sendT: 0, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
         xCrossed: new Set(), crossedAt: new Map(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0, pausedAt: 0, pausedMs: 0 };
+      if (opts.pick) S.pick = opts.pick;
+      (opts.xCrossed || []).forEach((l) => S.xCrossed.add(l));
       root.style.display = '';
       document.body.classList.add('s1-on');
+      root.classList.toggle('s1-br', !!(S.run && S.run.kind === 'br'));
       renderShell(); refresh(); paintClock();
-      tick = setInterval(() => { if (S && !S.tEnd && !S.pausedAt) { const t = clockEl.querySelector('.s1ClockT'); if (t && !timerHidden) t.textContent = fmt(elapsedMs(S)); } }, 1000);
+      tick = setInterval(() => {
+        if (!S) return;
+        const t = clockEl.querySelector('.s1ClockT');
+        if (S.run) { const c = S.run.clock && S.run.clock(); if (c && t) { t.textContent = c.text; clockEl.classList.toggle('s1-over', c.cls === 'over'); } return; }
+        if (!S.tEnd && !S.pausedAt && t && !timerHidden) t.textContent = fmt(elapsedMs(S));
+      }, 1000);
     },
     /** Back to the ordinary question card. */
     hide() {
       clearInterval(tick); holdStop();
-      S = null; root.style.display = 'none'; clockEl.style.display = 'none';
-      document.body.classList.remove('s1-on');
+      S = null; root.style.display = 'none'; clockEl.style.display = 'none'; clockEl.classList.remove('s1-set', 's1-over');
+      document.body.classList.remove('s1-on'); root.classList.remove('s1-br');
     },
     /** The Check button / Enter. */
     check,
@@ -591,7 +669,7 @@ export function createSolveMath(deps) {
      * @returns {'drop'|null} 'drop' = it was the stroke that brought an option back; remove it
      */
     onStroke(obj) {
-      if (!S || S.grid || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || obj.points.length < 4) return null;
+      if (!S || S.grid || (S.run && S.run.locked) || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || obj.points.length < 4) return null;
       const rects = optRects();
       if (!touchesArea(obj.points, areaOf(rects))) return null;
       const hit = classify(obj.points, rects, { minLen: 28 / (deps.cam.z || 1) });
@@ -602,9 +680,9 @@ export function createSolveMath(deps) {
         if (Date.now() - (S.crossedAt.get(hit.l) || 0) < 2000) { obj.optMark = hit.l; S.inkCrossed.add(hit.l); renderOpts(); renderFoot(); return null; }
         toggleCross(hit.l, true); return 'drop';
       }
-      if (S.status && hit.l === S.q.answer) return null;
+      if (S.run ? S.run.locked : (S.status && hit.l === S.q.answer)) return null;
       obj.optMark = hit.l; S.inkCrossed.add(hit.l); S.crossedAt.set(hit.l, Date.now());
-      if (S.pick === hit.l) { S.pick = null; deps.setAnswer({ pick: null, result: null }); }
+      if (S.pick === hit.l) { S.pick = null; say({ pick: null, result: null }); }
       renderOpts(); renderFoot();
       return null;
     },
@@ -615,7 +693,7 @@ export function createSolveMath(deps) {
      * @param {{mine:boolean,name:string,color:string,letter:string}} [who]
      */
     shared(st, who) {
-      if (!S) return;
+      if (!S || S.run) return; // a set is solo: nothing a friend picked shows while the answers are closed
       const here = !!st && st.qid === S.q.id;
       if (here && (!who || who.mine)) return; // his own answer: nothing to show
       const had = !!S.peer;
@@ -626,6 +704,11 @@ export function createSolveMath(deps) {
         if (S.peer && S.peer.val && inp && !S.status && document.activeElement !== inp && S.peer.val !== S.val) { S.val = S.peer.val; inp.value = S.val; paintMain(); }
         paintGrid();
       } else renderOpts();
+    },
+    /** What is on the card now, for a run to keep: the pick or typed value, and which options are crossed (by button or by pen). */
+    getState() {
+      if (!S) return null;
+      return { pick: S.pick, val: S.val, grid: S.grid, xCrossed: [...S.xCrossed], crossed: vals().map((v) => v[0]).filter((l) => isCrossed(l)) };
     },
     /** For tests and the room: who is open. */
     question: q,
