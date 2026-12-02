@@ -20,14 +20,17 @@
  * exported on their own and tested in tools/check.mjs.
  */
 import { gridMatches, isGridIn } from './solve-math.js';
+import { profile } from '../core/profiles.js';
 
 export const SET_SIZE = 5;
 export const REVIEW_SIZE = 3;
 export const STORE_KEY = 'tira.set';
 /** The second ink colour (Blind Review). */
 export const BR_INK = '#D2553F';
-/** Time one question is meant to take, per exam, for marking overtime. Placeholders until exam profiles exist. */
-export const PACE_MS = { sat: 95000, nuet: 105000 };
+/** A wall-clock jump longer than this between two ticks means the laptop slept. */
+export const SLEEP_GAP_MS = 30000;
+/** Time one question is meant to take, from the exam's profile (core/profiles.js); null if the profile has none. */
+export function paceMs(exam) { const p = profile(exam); return p && p.secondsPerQuestion ? p.secondsPerQuestion * 1000 : null; }
 
 /* ------------------------------------------------------------------ *
  * Pure: choosing
@@ -76,10 +79,28 @@ export function recLeave(rec, now) {
   if (rec.hiddenAt) { rec.awayMs += now - rec.hiddenAt; rec.awayN++; rec.hiddenAt = 0; }
   if (rec.since) { rec.ms += now - rec.since; rec.since = 0; }
 }
-/** The tab went away while he was on this question. The clock keeps counting; the time away is logged. */
-export function recHide(rec, now) { if (rec.since && !rec.hiddenAt) rec.hiddenAt = now; }
-/** The tab came back. */
-export function recShow(rec, now) { if (rec.hiddenAt) { rec.awayMs += now - rec.hiddenAt; rec.awayN++; rec.hiddenAt = 0; } }
+/** The tab went away while he was on this question. The set's clock and this question's time stop; the time away is logged. */
+export function recHide(rec, now) {
+  if (!rec.since || rec.hiddenAt) return;
+  rec.ms += Math.max(0, now - rec.since); rec.since = 0; rec.hiddenAt = now;
+}
+/** The tab came back: the clock starts again from here. */
+export function recShow(rec, now) {
+  if (!rec.hiddenAt) return;
+  rec.awayMs += now - rec.hiddenAt; rec.awayN++; rec.hiddenAt = 0; rec.since = now;
+}
+/**
+ * One tick of the heartbeat. If the wall clock jumped by more than `limit`
+ * since the last tick (the laptop slept), that gap is paused time: banked up to
+ * the last tick, logged as away, and the clock restarts at `now`.
+ * @returns {boolean} true when a gap was cut out
+ */
+export function recGap(rec, lastTick, now, limit = SLEEP_GAP_MS) {
+  if (!rec.since || rec.hiddenAt || !lastTick || now - lastTick <= limit) return false;
+  rec.ms += Math.max(0, lastTick - rec.since); rec.since = now;
+  rec.awayMs += now - lastTick; rec.awayN++;
+  return true;
+}
 /** Time on the question so far, including the stretch in progress. */
 export function recMs(rec, now) { return rec.ms + (rec.since ? Math.max(0, now - rec.since) : 0); }
 /** A pick (or typed value) changed to `v`; null is "let go of it" and is not a step in the story. */
@@ -103,7 +124,11 @@ export function fmtMs(ms) {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 /** Is this set past the time it was meant to take? */
-export function overtime(totalMs, n, exam) { return totalMs > n * (PACE_MS[exam] || PACE_MS.sat); }
+export function overtime(totalMs, n, exam) { const p = paceMs(exam); return p !== null && totalMs > n * p; }
+/** "Hard #9" -> "#9": the number without its level, for every screen of a set. */
+export function plainNum(num) { return String(num == null ? '' : num).replace(/^\s*(easy|medium|hard)\s+/i, ''); }
+/** The number to show: without the level while a set is in play, with it in the bank. */
+export function numLabel(q, inSet) { const n = q && q.num; return inSet ? plainNum(n) : String(n == null ? '' : n); }
 
 /* ------------------------------------------------------------------ *
  * Pure: the three that come back
@@ -527,9 +552,17 @@ export function createSetRun(deps) {
   document.addEventListener('visibilitychange', () => {
     if (!S || S.phase !== 'play') return;
     const r = rec(S.ids[S.cur]);
-    if (document.visibilityState === 'hidden') recHide(r, now()); else recShow(r, now());
+    if (document.visibilityState === 'hidden') recHide(r, now()); else { recShow(r, now()); lastTick = now(); }
     save();
   });
+
+  /* ---------- sleep: a jump in the wall clock is paused time ---------- */
+  let lastTick = 0;
+  setInterval(() => {
+    const t = now();
+    if (S && S.phase === 'play' && recGap(rec(S.ids[S.cur]), lastTick, t)) save();
+    lastTick = t;
+  }, 1000);
 
   /* ---------- coming back after a reload ---------- */
   async function resume() {
@@ -552,5 +585,8 @@ export function createSetRun(deps) {
     active: () => !!S,
     phase: () => (S ? S.phase : null),
     start, resume, showOpts, leave,
+    /** Level labels ("Medium #10") stay off every screen while a set is open, through reveal. */
+    hidesDifficulty: () => !!S,
+    numLabel: (q) => numLabel(q, !!S),
   };
 }

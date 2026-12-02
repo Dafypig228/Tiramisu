@@ -71,9 +71,11 @@ const plain = (html) => { const d = document.createElement('div'); d.innerHTML =
  * @param {()=>{tabs:string, react:string}} deps.settingsInfo   real tab names + the reactions key
  * @param {(el:Element)=>void} deps.renderMath
  * @param {()=>boolean} deps.claimEsc            true if something else owns this Escape (closes menus itself)
+ * @param {(q:Object)=>string} [deps.numLabel]  the question number as to show (without its level inside a set)
  * @param {Element} [deps.logo]                  the top-left brand pill: click opens
  */
 export function createPause(deps) {
+  const numOf = (q) => (deps.numLabel ? deps.numLabel(q) : q.num);
   const lastIdx = {};                            // kind id -> last question index seen on that side
   let S = null;                                  // the live instance while open
   let installed = false;
@@ -190,7 +192,7 @@ export function createPause(deps) {
     deco.append(svgEl(`<span class="pz-chipbig" style="top:${Hb - 36}px"><span></span><span></span><span></span></span>`));
     if (bd) {
       deco.append(h('div', 'pz-cap1', { style: `top:${Hb + 18}px`, text: plain(bd.q.topic) }));
-      deco.append(h('div', 'pz-cap2', { style: `top:${Hb + 84}px`, text: [plain(bd.q.num), bd.pos > 0 ? `${bd.pos} of ${bd.of}` : ''].filter(Boolean).join(' · ') }));
+      deco.append(h('div', 'pz-cap2', { style: `top:${Hb + 84}px`, text: [plain(numOf(bd.q)), bd.pos > 0 ? `${bd.pos} of ${bd.of}` : ''].filter(Boolean).join(' · ') }));
     }
     const pill = h('div', 'pz-pill', { style: `top:${Hb + 32}px` }, 'back to board', h('span', 'pz-kbd', { text: 'Esc' }));
     deco.append(pill);
@@ -378,7 +380,7 @@ export function createPause(deps) {
         mid.append(h('div', 'pz-cline', { text: 'Photos of NUET questions you add will be listed here. Picking this word opens the add dialog.' }));
       } else {
         const q = d.q;
-        kick.textContent = [plain(q.topic), plain(q.num)].filter(Boolean).join(' · ');
+        kick.textContent = [plain(q.topic), plain(numOf(q))].filter(Boolean).join(' · ');
         note.textContent = d.count + ' questions';
         if (w.id === 'nuet') {
           const ph = h('div', 'pz-cphoto'); ph.innerHTML = q.diagramHtml || ''; mid.append(ph);

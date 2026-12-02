@@ -441,11 +441,39 @@ const setRun = await import(pathToFileURL(join(root, 'src/desk/set-run.js')).hre
   const r = setRun.newRec('a');
   setRun.recEnter(r, 1000); setRun.recHide(r, 11000); setRun.recShow(r, 21000);
   setRun.recHide(r, 30000); setRun.recLeave(r, 40000);
-  expect('time away is logged (how long and how many times) while the question keeps counting',
-    r.ms === 39000 && r.awayMs === 20000 && r.awayN === 2 && setRun.recMs(r, 99999) === 39000);
+  expect('a hidden tab pauses the question clock; the time away is logged (how long, how many times)',
+    r.ms === 29000 - 10000 + 0 && r.awayMs === 20000 && r.awayN === 2 && r.since === 0 && setRun.recMs(r, 99999) === 19000);
+  const h = setRun.newRec('h'); setRun.recEnter(h, 1000); setRun.recHide(h, 6000);
+  expect('while the tab is hidden the time on the question does not move', setRun.recMs(h, 6000) === 5000 && setRun.recMs(h, 500000) === 5000);
+  setRun.recHide(h, 9000);
+  expect('hiding twice does not restart the away time', h.hiddenAt === 6000);
+  setRun.recShow(h, 66000);
+  expect('coming back resumes from there, without the hidden minute', setRun.recMs(h, 70000) === 9000 && h.awayMs === 60000 && h.awayN === 1);
   const r2 = setRun.newRec('b'); setRun.recEnter(r2, 1000);
   expect('time on a question includes the stretch in progress', setRun.recMs(r2, 6000) === 5000);
   expect('a set past its pace is overtime', setRun.overtime(5 * 96000, 5, 'sat') && !setRun.overtime(5 * 90000, 5, 'sat'));
+  expect('the pace comes from the exam profile: SAT 95 s, NUET 120 s',
+    setRun.paceMs('sat') === 95000 && setRun.paceMs('nuet') === 120000 && setRun.paceMs('sat') === profiles.SAT.secondsPerQuestion * 1000);
+  expect('NUET overtime is judged at 2:00 a question, not the SAT pace',
+    !setRun.overtime(5 * 110000, 5, 'nuet') && setRun.overtime(5 * 121000, 5, 'nuet') && setRun.overtime(5 * 110000, 5, 'sat'));
+  expect('an exam without a pace is never overtime', setRun.overtime(1e9, 5, 'nope') === false);
+  {
+    const g = setRun.newRec('g'); setRun.recEnter(g, 1000);
+    expect('a normal tick is not a sleep', setRun.recGap(g, 1000, 2000) === false && g.ms === 0 && g.since === 1000 && g.awayN === 0);
+    expect('a jump over 30 s between ticks is paused time (laptop slept)',
+      setRun.recGap(g, 10000, 3600000) === true && g.ms === 9000 && g.since === 3600000 && g.awayMs === 3590000 && g.awayN === 1 && setRun.recMs(g, 3605000) === 14000);
+    const g2 = setRun.newRec('g2'); setRun.recEnter(g2, 1000); setRun.recHide(g2, 2000);
+    expect('a hidden tab is not also cut as a gap', setRun.recGap(g2, 2000, 900000) === false && g2.awayN === 0 && g2.hiddenAt === 2000);
+  }
+  expect('the level is dropped from the number inside a set and kept in the bank',
+    setRun.numLabel({ num: 'Medium #10' }, true) === '#10' && setRun.numLabel({ num: 'Hard #9' }, true) === '#9' && setRun.plainNum('#7') === '#7'
+    && setRun.numLabel({ num: 'Medium #10' }, false) === 'Medium #10');
+  {
+    const a = readFileSync(join(root, 'app.js'), 'utf8');
+    expect('the nav pill and the question label read the set-aware number', a.includes('setRun.numLabel(q)') && a.includes('numLabel: (q) => setRun.numLabel(q)'));
+    const sr = readFileSync(join(root, 'src/desk/set-run.js'), 'utf8');
+    expect('no set card puts the level in its chip or note', !/chip:[^\n]*(difficulty|\.num)/.test(sr) && !/note:[^\n]*(difficulty|\.num)/.test(sr));
+  }
 
   const qm = { id: 'm', answer: 'C', choices: { A: '1', B: '2', C: '3' } }, qg = { id: 'g', type: 'gridin', answer: '3/4' };
   expect('right is right for a letter and for a typed number, a blank is not',

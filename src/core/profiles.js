@@ -81,23 +81,24 @@ export const NUET = Object.freeze({
  * SAT — the exam the current question banks were built for.
  *
  * Only what this repo actually proves is filled in: the banks offer four
- * options A-D and include grid-ins, and the board loads Desmos. The timing and
- * section shape are deliberately null: they have not been checked here, and a
- * guessed number would quietly become the thing every screen reads.
+ * options A-D and include grid-ins, and the board loads Desmos. The pace is
+ * Adil's own: 22 questions in 35 minutes, 95 s each. The section shape is
+ * deliberately empty: it has not been checked here, and a guessed number would
+ * quietly become the thing every screen reads.
  */
 export const SAT = Object.freeze({
   id: 'sat',
   name: 'SAT',
   sections: Object.freeze([]),
   totalMinutes: null,
-  secondsPerQuestion: null,
+  secondsPerQuestion: 95,
   optionCount: 4,
   input: 'screen',
   calculator: 'desmos',
   negativeMarking: false,
   breakMinutes: null,
   langs: Object.freeze(['en']),
-  note: 'Sections and timing are not filled in. Mocks are blocked until they are.',
+  note: 'Pace is 95 s (22 questions in 35 min). Sections and total time are not filled in. Mocks are blocked until they are.',
 });
 
 /**

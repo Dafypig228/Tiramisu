@@ -944,7 +944,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     customDiagramImg = null;
     soloRevealed = false;
 
-    document.getElementById('qMetaLabel').innerHTML = `<span class="topic">${escHtml(q.topic)}</span>${escHtml(q.num)}`;
+    document.getElementById('qMetaLabel').innerHTML = `<span class="topic">${escHtml(q.topic)}</span>${escHtml(setRun.numLabel(q))}`;
     /* ==================== NUET: nav pill ==================== */
     document.getElementById('qNavTopic').textContent = q.photo ? `${topicShort(q)} · ${String(q.num).replace('#', 'Q')}` : q.topic;
     /* END NUET */
@@ -4479,6 +4479,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
       try { renderBoard(g, true); } finally { g.restore(); }
     },
     logo: document.querySelector('#barTL .logo'),
+    numLabel: (q) => setRun.numLabel(q),
     renderMath,
     // Same function the Settings button calls.
     openSettings: () => openSettings('inks'),
