@@ -225,7 +225,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
             document.getElementById('roomNameInput').value = p.name;
             const n = document.getElementById('setNameInput'); if (n) n.value = p.name;
           }
-          if (p.settings) { Object.assign(settings, p.settings); saveSettings(); renderPickerQuick(); renderColorPalette(); populateSettingsUI(); }
+          if (p.settings) { Object.assign(settings, p.settings); saveSettings(); renderPickerQuick(); renderPickerStickers(); renderColorPalette(); populateSettingsUI(); }
           updateStarUI(); renderQuestionBrowser(); updateNavText();
           syncProfileToSupabase(true);
         } catch (e) { console.warn('[sync] profile apply', e); }
