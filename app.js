@@ -24,6 +24,7 @@ import * as changes from './src/core/changes.js';
 import { idbGet, idbKeys, idbSet } from './src/core/db.js';
 import { loadWorldQuestions } from './src/world/ingest/store.js';
 import { ingestPdf } from './src/features/ingest/pdf-upload.js';
+import { groupByPaper, nuetMatch, paperChips, paperKeyOf, parseSearch, qnOf } from './src/world/ingest/picker.js';
 import { createAccount, parseAuthReturn } from './src/core/account.js';
 import { createSync, settingsAreDefault } from './src/core/sync.js';
 
@@ -3006,6 +3007,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   document.getElementById('closeDrawerBtn').onclick = closeDrawer;
 
   let filterTopic = 'ALL', filterDiff = 'all', filterStatus = 'any';
+  let filterPapers = new Set(), filterType = null, searchText = ''; // NUET picker: paper chips, CT/PS, the search box
   /* ==================== NUET: the current exam (SAT and NUET never share a list) ==================== */
   // Everything that lists or steps through questions goes through inCollection / examQs, so it only
   // sees the current exam. Ids, progress, stars and boards are untouched. src/world/exam.js.
@@ -3016,6 +3018,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     if (exam === currentExam) return;
     currentExam = exam; writeExam(localStorage, exam);
     filterTopic = 'ALL'; filterDiff = 'all'; filterStatus = 'any'; // a topic of the other exam means nothing here
+    filterPapers = new Set(); filterType = null; searchText = '';
     document.querySelectorAll('#diffChips .chip-btn').forEach(b => b.classList.toggle('active', b.dataset.diff === 'all'));
     initTopicDropdown(); renderQuestionBrowser(); updateNavText();
   }
@@ -3028,8 +3031,14 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     if (filterStatus === 'new') return !st.solved && !st.wrong && !st.wrongCount;
     return true;
   }
+  /* NUET picker filters (papers, CT/PS, search): pure rules in world/ingest/picker.js. SAT never reads them. */
+  function nuetFilter() {
+    const cur = QUESTIONS[currentIndex];
+    return { papers: filterPapers, type: filterType, search: parseSearch(searchText), openPaper: filterPapers.size === 1 ? [...filterPapers][0] : (cur ? paperKeyOf(cur) : null) };
+  }
   function inCollection(q) {
     if (!inExam(q, currentExam)) return false; // NUET: only the current exam
+    if (currentExam === 'nuet' && !nuetMatch(q, nuetFilter())) return false;
     if (filterTopic !== 'ALL' && q.topic !== filterTopic) return false;
     if (filterDiff !== 'all' && q.difficulty !== filterDiff) return false;
     return statusOk(q);
@@ -3132,6 +3141,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   nm.addEventListener('drop', (e) => { e.preventDefault(); nuetAddFiles(e.dataTransfer.files); });
 
   function initTopicDropdown() {
+    document.querySelectorAll('#diffChips .chip-btn').forEach(b => { if (['easy', 'medium', 'hard'].includes(b.dataset.diff)) b.style.display = currentExam === 'nuet' ? 'none' : ''; }); // no difficulty data for NUET
     const EQ = examQs();
     const topics = ['ALL', ...new Set(EQ.map(q => q.topic))];
     const sel = document.getElementById('topicSelect');
@@ -3830,7 +3840,34 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     mount.innerHTML = opts.map(([v, l]) => `<button data-v="${v}" class="${v === cur ? 'on' : ''}">${l}</button>`).join('');
     mount.querySelectorAll('button').forEach(b => b.onclick = () => onPick(b.dataset.v));
   }
+  /* NUET: paper chips (multi-select), CT/PS, status; the grid in one block per paper, numbered by the paper's own Q numbers. */
+  function renderPickerNuet() {
+    const EQ = examQs(), f = nuetFilter();
+    const withoutPaper = (q) => nuetMatch(q, { ...f, papers: new Set() }) && statusOk(q);
+    const chips = paperChips(EQ, withoutPaper), tot = chips.reduce((a, c) => a + c.n, 0);
+    const tm = $('qpTopics');
+    tm.innerHTML = [`<button data-v="ALL" class="${filterPapers.size ? '' : 'on'}">All <small>${tot}</small></button>`,
+      ...chips.map(c => `<button data-v="${escHtml(c.key)}" class="${filterPapers.has(c.key) ? 'on' : ''}">${escHtml(c.label)} <small>${c.n}</small></button>`)].join('');
+    tm.querySelectorAll('button').forEach(b => b.onclick = () => {
+      if (b.dataset.v === 'ALL') filterPapers = new Set();
+      else { const n = new Set(filterPapers); if (n.has(b.dataset.v)) n.delete(b.dataset.v); else n.add(b.dataset.v); filterPapers = n; }
+      afterFilter();
+    });
+    segButtons($('qpDiff'), [['', 'CT + PS'], ['CT', 'CT'], ['PS', 'PS']], filterType || '', (v) => { filterType = v || null; afterFilter(); });
+    const wrongN = EQ.filter(q => progress[q.id] && progress[q.id].wrong).length;
+    segButtons($('qpStatus'), [['any', 'Any'], ['new', 'Not tried'], ['wrong', `Wrong (${wrongN})`], ['starred', 'Starred']], filterStatus, (v) => { filterStatus = v; afterFilter(); });
+    $('qpJump').placeholder = 'Q number, 2017 14, or a word'; $('qpJump').inputMode = 'text';
+    const col = collectionIdx();
+    $('qpList').innerHTML = groupByPaper(col, QUESTIONS).map(g => `<div class="qp-sec"><h4>${escHtml(g.label)} <span class="mut">· ${g.items.length}</span></h4><div class="qp-grid">${g.items.map(i => {
+      const q = QUESTIONS[i], st = progress[q.id] || {};
+      const cls = i === currentIndex ? 'cur' : st.wrong ? 'bad' : st.solved ? 'ok' : '';
+      return `<button class="qtile ${cls}" data-i="${i}" title="${escHtml(q.num + (q.skill ? ' · ' + q.skill + (q.ctype ? ' · ' + q.ctype : '') : ''))}">${qnOf(q)}${st.starred ? '<span class="st">★</span>' : ''}</button>`;
+    }).join('')}</div></div>`).join('') || '<div class="mut" style="padding:20px 4px">Nothing matches these filters.</div>';
+    $('qpList').querySelectorAll('.qtile').forEach(b => b.onclick = () => { closeQPicker(); switchQuestion(Number(b.dataset.i)); });
+  }
   function renderPicker() {
+    if (currentExam === 'nuet') { renderPickerNuet(); return; }
+    $('qpJump').inputMode = 'numeric';
     const tm = $('qpTopics');
     const EQ = examQs();
     const topics = [...new Set(EQ.map(q => q.topic))];
@@ -3854,13 +3891,20 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   }
   function afterFilter() { renderPicker(); renderQuestionBrowser(); updateNavText(); }
   function openQPicker() { if (setRun.active()) return; closeMenus(); renderPicker(); pickerBd.classList.add('show'); const cur = $('qpList').querySelector('.qtile.cur'); if (cur) cur.scrollIntoView({ block: 'center' }); if (!('ontouchstart' in window)) $('qpJump').focus(); }
-  function closeQPicker() { pickerBd.classList.remove('show'); $('qpJump').value = ''; }
+  function closeQPicker() { pickerBd.classList.remove('show'); $('qpJump').value = ''; if (searchText) { searchText = ''; renderQuestionBrowser(); updateNavText(); } }
+  $('qpJump').addEventListener('input', () => { if (currentExam !== 'nuet') return; searchText = $('qpJump').value; afterFilter(); }); // NUET: the box is a live filter
   $('openQuestionsBtn').onclick = () => pickerBd.classList.contains('show') ? closeQPicker() : openQPicker();
   $('qpClose').onclick = closeQPicker;
   pickerBd.onclick = (e) => { if (e.target === pickerBd) closeQPicker(); };
   $('qpJump').addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { closeQPicker(); return; }
     if (e.key !== 'Enter') return;
+    if (currentExam === 'nuet') { // the first match of what is typed
+      const first = collectionIdx()[0];
+      if (!searchText.trim()) return;
+      if (first === undefined) { toast('Nothing matches'); return; }
+      closeQPicker(); switchQuestion(first); return;
+    }
     const col = collectionIdx(), n = parseInt($('qpJump').value, 10);
     if (!(n >= 1 && n <= col.length)) { toast(`Pick a number from 1 to ${col.length}`); return; }
     closeQPicker(); switchQuestion(col[n - 1]);

@@ -49,6 +49,8 @@ export function textHtml(text, tables = []) {
 
 const P = '<p style="margin:0 0 .6em">';
 
+import { paperShortOf, paperYear } from './picker.js';
+
 /**
  * @param {Object} rec   a `question` record
  * @param {Map<string,Object>} recs  every record of the paper by id (source, passage, figures)
@@ -57,7 +59,8 @@ const P = '<p style="margin:0 0 .6em">';
 export function worldToQ(rec, recs) {
   const p = rec.props;
   const src = recs.get(rec.origin.source);
-  const short = (src && src.props.short) || 'PDF';
+  // the label is made from the source's file name (or the PDF's own year) every time, so an old stored label is corrected here
+  const short = src ? paperShortOf(src.props) : 'PDF';
   const pass = p.passage ? recs.get(p.passage) : null;
   const img = (id) => { const f = recs.get(id); return f && f.props.image ? f.props.image : null; };
   const stem = textHtml(p.text, p.tables).replace(/<p>/g, P);
@@ -77,6 +80,11 @@ export function worldToQ(rec, recs) {
     topic: 'NUET · ' + (p.skill === 'CT' ? 'Critical thinking' : 'Problem solving'),
     difficulty: '',
     num: `${short} · Q${p.n}`,
+    paper: rec.origin.source,
+    paperShort: short,
+    year: src ? paperYear(src.props.name, src.props.pdf_year) : null,
+    qn: p.n,
+    search: [p.text, pass ? pass.props.text : '', ...Object.values(p.options || {}), ...(p.tables || []).flat(2)].join(' ').toLowerCase(),
     prompt: passage + stem,
     type: 'mcq',
     choices,

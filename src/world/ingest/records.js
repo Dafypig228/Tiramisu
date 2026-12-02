@@ -20,17 +20,13 @@
  * keeps `props.passage = "p:..."` and the same link as an `in_context` record.
  */
 import { validate } from '../schema.js';
+import { paperLabel, paperShortOf } from './picker.js';
 
-/** "TSA_Oxford_2017_Section_1_with_answers.pdf" -> "TSA Oxford 2017 Section 1". */
-export function paperLabel(name) {
-  return String(name || 'PDF').replace(/\.pdf$/i, '').replace(/[_]+/g, ' ').replace(/\s*\bwith answers\b/i, '').replace(/\s+/g, ' ').trim();
-}
+export { paperLabel };
 
 /** The short form for the chip: "TSA Oxford 2017 Section 1" -> "TSA 2017". */
 export function paperShort(label) {
-  const m = /\b(TSA)\b.*?\b((?:19|20)\d\d)\b/i.exec(label);
-  if (m) return `${m[1].toUpperCase()} ${m[2]}`;
-  return label.length > 16 ? label.slice(0, 15).trim() + '…' : label;
+  return paperShortOf({ name: label });
 }
 
 const frac = (box, size) => {
@@ -52,7 +48,7 @@ const frac = (box, size) => {
 export function buildPaper(parsed, file, opts = {}) {
   const sha12 = file.sha256.slice(0, 12);
   const sourceId = 'src:' + file.sha256;
-  const label = paperLabel(file.name), short = paperShort(label);
+  const label = paperLabel(file.name), short = paperShortOf({ name: file.name, pdf_year: parsed.titleYear });
   const upload = 'up:' + sha12;
   const prov = { by: 'ingest', upload };
   const sizes = new Map((parsed.pageSizes || []).map((p) => [p.n, p]));
@@ -100,7 +96,7 @@ export function buildPaper(parsed, file, opts = {}) {
 
   const source = {
     id: sourceId, kind: 'source', v: 1, origin: { source: sourceId },
-    props: { format: 'pdf', sha256: file.sha256, name: file.name, label, short, pages: file.pages, questions: qids, exam: 'nuet', added: opts.now ?? Date.now() },
+    props: { format: 'pdf', sha256: file.sha256, name: file.name, label, short, pdf_year: parsed.titleYear ?? null, pages: file.pages, questions: qids, exam: 'nuet', added: opts.now ?? Date.now() },
     provenance: prov,
   };
   records.unshift(source);

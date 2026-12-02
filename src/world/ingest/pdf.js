@@ -620,5 +620,10 @@ export function parsePaper(pages) {
       if (q.options && Object.keys(q.options).length && !(q.answer in q.options)) q.flags.push(`the key says ${q.answer}, which is not one of the options found`);
     } else { q.answer = null; if (key.firstPage >= 0) q.flags.push('no answer for this question in the key'); }
   }
-  return { questions, answers: key.map, expected, missing, flags, keyPage: key.firstPage, pageSizes: pages.map((p) => ({ n: p.n, w: p.w, h: p.h })) };
+  // the year printed in the PDF (the commonest one on the first pages: "(c) UCLES 2017", the date line)
+  const years = new Map();
+  for (const p of pages.slice(0, 3)) for (const it of p.items) for (const m of it.s.matchAll(/(?:^|\D)((?:19|20)\d{2})(?!\d)/g)) years.set(+m[1], (years.get(+m[1]) || 0) + 1);
+  let titleYear = null, ymax = 0;
+  for (const [y, n] of years) if (n > ymax) { titleYear = y; ymax = n; }
+  return { questions, answers: key.map, expected, missing, flags, keyPage: key.firstPage, titleYear, pageSizes: pages.map((p) => ({ n: p.n, w: p.w, h: p.h })) };
 }

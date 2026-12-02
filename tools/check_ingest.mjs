@@ -8,6 +8,7 @@
 import { parsePaper, ctType, buildLines, findTables, parseAnswerKey, bodyFontSize } from '../src/world/ingest/pdf.js';
 import { buildPaper, paperLabel, paperShort, summaryLine } from '../src/world/ingest/records.js';
 import { worldToQ, tableHtml, textHtml } from '../src/world/ingest/toq.js';
+import { paperYear, paperShortOf, parseSearch, nuetMatch, paperChips, groupByPaper, typeOf, qnOf, paperKeyOf } from '../src/world/ingest/picker.js';
 import { examOf } from '../src/world/exam.js';
 import { savePaper, loadWorldQuestions, findSource, WORLD } from '../src/world/ingest/store.js';
 
@@ -176,4 +177,34 @@ export async function runIngestChecks(expect) {
   expect('ingest: a paper without its source record (an interrupted drop) is not shown', (await loadWorldQuestions([], kv)) === 0);
   mem.set(WORLD + 'src:' + sha, src);
   expect('ingest: with the source back it is shown again', (await loadWorldQuestions([], kv)) === 4);
+  // the NUET picker: labels, chips, search
+  expect('picker: the year comes from the file name', paperYear('TSA_Oxford_2017_Section_1_with_answers.pdf', 2018) === 2017 && paperShortOf({ name: 'TSA_Oxford_2019_Section_1.pdf', pdf_year: 2018 }) === 'TSA 2019');
+  expect('picker: no year in the name: the year printed in the PDF', paperShortOf({ name: 'tsa section 1 old.pdf', pdf_year: 2012 }) === 'tsa 2012' && paperYear('scan.pdf', null) === null);
+  expect('picker: no year anywhere keeps a short name', paperShortOf({ name: 'My paper.pdf' }) === 'My paper');
+  expect('picker: a label stored by an earlier upload is corrected from the source record', worldToQ(recs.get(`q:${sha.slice(0, 12)}-1`), new Map([...recs, [recs.get(`q:${sha.slice(0, 12)}-1`).origin.source, { ...a.records[0], props: { ...a.records[0].props, short: 'TSA 2018', name: 'TSA_2019.pdf' } }]])).num === 'TSA 2019 \u00b7 Q1');
+  const mk = (paper, short, year, n, skill, text) => ({ id: paper + n, paper, paperShort: short, year, qn: n, skill, num: `${short} \u00b7 Q${n}`, topic: 'NUET', search: text.toLowerCase(), exam: 'nuet' });
+  const pbank = [];
+  for (let n = 1; n <= 6; n++) pbank.push(mk('src:a', 'TSA 2017', 2017, n, n % 2 ? 'CT' : 'PS', n === 4 ? 'The Cube is rolled' : 'plain text ' + n));
+  for (let n = 1; n <= 6; n++) pbank.push(mk('src:b', 'TSA 2019', 2019, n, n <= 3 ? 'CT' : 'PS', n === 2 ? 'cube net' : 'other ' + n));
+  pbank.push({ id: 'nuet_x', topic: 'NUET \u00b7 Math', num: '#1', photo: true, exam: 'nuet' });
+  const keep = (f) => pbank.filter((q) => nuetMatch(q, f));
+  const F = (o) => ({ papers: new Set(), type: null, search: { kind: 'none' }, openPaper: null, ...o });
+  expect('picker: parseSearch: a number, a year and a number, a year, words, nothing', JSON.stringify([parseSearch('14'), parseSearch('q14'), parseSearch('2017 14'), parseSearch('2017'), parseSearch('Cube Net'), parseSearch('a'), parseSearch('')]) === JSON.stringify([{ kind: 'n', n: 14 }, { kind: 'n', n: 14 }, { kind: 'yearn', year: 2017, n: 14 }, { kind: 'year', year: 2017 }, { kind: 'word', words: ['cube', 'net'] }, { kind: 'none' }, { kind: 'none' }]));
+  expect('picker: no filters: everything, photos too', keep(F({})).length === 13);
+  expect('picker: one paper chip', keep(F({ papers: new Set(['src:b']) })).length === 6);
+  expect('picker: two paper chips add up', keep(F({ papers: new Set(['src:a', 'src:b']) })).length === 12);
+  expect('picker: the photos chip is its own group', keep(F({ papers: new Set(['photos']) })).length === 1 && paperKeyOf(pbank[12]) === 'photos');
+  expect('picker: a paper plus CT', keep(F({ papers: new Set(['src:b']), type: 'CT' })).length === 3);
+  expect('picker: CT across papers (photos have no type)', keep(F({ type: 'CT' })).length === 6 && keep(F({ type: 'PS' })).length === 6);
+  expect('picker: "14"-style search is the Q number of the open paper', keep(F({ search: parseSearch('2'), openPaper: 'src:a' })).map((q) => q.id).join() === 'src:a2');
+  expect('picker: with no paper open the number is in every paper', keep(F({ search: parseSearch('2') })).length === 2);
+  expect('picker: "2017 4" is that paper\'s Q4', keep(F({ search: parseSearch('2017 4'), openPaper: 'src:b' })).map((q) => q.id).join() === 'src:a4');
+  expect('picker: a word is searched in the text, any case', keep(F({ search: parseSearch('CUBE') })).map((q) => q.id).join() === 'src:a4,src:b2');
+  expect('picker: a word with a paper chip', keep(F({ search: parseSearch('cube'), papers: new Set(['src:b']) })).map((q) => q.id).join() === 'src:b2');
+  expect('picker: typeOf and qnOf, including photos and a record with no number', typeOf(pbank[0]) === 'CT' && typeOf(pbank[12]) === null && typeOf({ topic: 'NUET \u00b7 Problem solving' }) === 'PS' && qnOf(pbank[12]) === 1 && qnOf({}) === 0 && qnOf({ qn: 7 }) === 7);
+  const chips = paperChips(pbank, (q) => nuetMatch(q, F({ type: 'CT' })));
+  expect('picker: chips list each paper once with how many pass the other filters', JSON.stringify(chips.map((c) => [c.label, c.n])) === JSON.stringify([['TSA 2017', 3], ['TSA 2019', 3], ['Photos', 0]]));
+  const blocks = groupByPaper(pbank.map((_, i) => i), pbank);
+  expect('picker: the grid has one block per paper, in paper order', blocks.length === 3 && blocks[0].items.join() === '0,1,2,3,4,5' && blocks[1].items.join() === '6,7,8,9,10,11');
+  expect('picker: a question with missing fields does not crash the rules', nuetMatch({}, F({ type: 'CT', search: parseSearch('cube') })) === false && nuetMatch({}, F({})) === true);
 }
