@@ -1,5 +1,6 @@
 /**
- * desk/solve-math.js — S1, the page he solves a NUET math question on.
+ * desk/solve-math.js — S1, the page he solves a math question on. NUET (a photo)
+ * and SAT (text + LaTeX, multiple choice or a typed answer) share this one card.
  *
  * The accepted design is Solve-Math (cream card, grip, Aa, adaptive options,
  * pen marks, a quiet question-bank run). This is that design in plain DOM. The
@@ -16,11 +17,13 @@
  *
  * Nothing runs while he draws. `onStroke` is called once, from pointer-up.
  *
- * Skipped on purpose: a photo question has no separate figure (the photo is
+ * SAT: the prompt and the options are bank HTML with $LaTeX$, rendered by
+ * deps.renderMath; a question with no choices is a typed answer (grid-in) and
+ * gets a field in place of the options (no pen marks there). A photo question has no separate figure (the photo is
  * the whole question), so there is no drag-out for it. The "Unsure" toggle in
  * the design has no data behind it yet, so it is not drawn.
  */
-import { areaOf, classify, stacked, touchesArea } from './option-marks.js';
+import { areaOf, classify, touchesArea } from './option-marks.js';
 import { topicShort } from '../world/exam.js';
 
 export const FS_KEY = 'tira.questionFs';
@@ -45,6 +48,50 @@ export function readPos(storage) {
 export function cardWidth(fs, isStack, isPhoto) {
   if (isPhoto) return Math.round(560 + (fs - 18) * 24);
   return Math.round((isStack ? 560 : 500) + (fs - 18) * (isStack ? 16 : 14));
+}
+
+/**
+ * How many characters an option shows once the HTML and the LaTeX are out of
+ * the way: `$\\frac{3}{4}$` is 3 ("3/4"), `$22\\%$` is 3, a math picture is 5.
+ * Only a first guess for the layout (the card measures the real thing after it
+ * is drawn), but it is what decides "row of boxes" against "stacked rows".
+ * @param {string} v
+ * @returns {number}
+ */
+export function visibleLength(v) {
+  let t = String(v ?? '');
+  t = t.replace(/<img\b[^>]*>/gi, '\u00a4\u00a4\u00a4\u00a4\u00a4').replace(/<[^>]*>/g, '');
+  t = t.replace(/&nbsp;/g, ' ').replace(/&(lt|gt|amp|quot|#39);/g, 'x');
+  t = t.replace(/\\[$%&#_{}]/g, '\u00a4');                       // an escaped sign is one sign
+  t = t.replace(/\{,\}/g, ',');
+  for (let i = 0; i < 4; i++) t = t.replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, '$1/$2');
+  for (let i = 0; i < 4; i++) t = t.replace(/\\sqrt\s*(?:\[[^\]]*\])?\s*\{([^{}]*)\}/g, '\u00a4$1');
+  t = t.replace(/\\(?:text|mathrm|mathbf|operatorname)\s*\{([^{}]*)\}/g, '$1');
+  t = t.replace(/\\(?:left|right|,|;|:|!|quad|qquad|displaystyle)/g, '');
+  t = t.replace(/\\[a-zA-Z]+/g, '\u00a4');                      // \pi, \le, \theta: one sign each
+  t = t.replace(/[$^_{}\\]/g, '').replace(/\s+/g, ' ').trim();
+  return t.length;
+}
+
+/**
+ * Adaptive layout: a row when every option is short (9 visible characters or
+ * fewer), else stacked rows. @param {string[]} values
+ */
+export function optionsStacked(values) {
+  return values.some((v) => visibleLength(v) > 9);
+}
+
+/** A question with no choices is answered by typing it (SAT grid-in). @param {Object} q */
+export function isGridIn(q) {
+  if (!q || q.photo) return false;
+  if (q.type === 'gridin') return true;
+  return q.type !== 'mcq' && !(q.choices && Object.keys(q.choices).length);
+}
+
+/** Typed answer against the key: "3/4" and "0.75" are the same number. (The check app.js has always made.) */
+export function gridMatches(val, answer) {
+  const num = (x) => { const s = String(x).trim(); return s.includes('/') ? Number(s.split('/')[0]) / Number(s.split('/')[1]) : Number(s); };
+  return Math.abs(num(val) - num(answer)) < 0.001;
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -96,7 +143,8 @@ export function createSolveMath(deps) {
   try { timerHidden = deps.storage.getItem('tira.s1ClockHidden') === '1'; } catch { /* shown */ }
 
   const q = () => S && S.q;
-  const vals = () => { const c = (S && S.q.choices) || {}; return Object.keys(c).map((k) => [k, String(c[k] ?? '')]); };
+  const vals = () => { if (S && S.grid) return []; const c = (S && S.q.choices) || {}; return Object.keys(c).map((k) => [k, String(c[k] ?? '')]); };
+  const isStack = () => !!S && !S.grid && (S.forceStack || optionsStacked(vals().map((v) => v[1])));
   const isCrossed = (l) => S.xCrossed.has(l) || S.inkCrossed.has(l);
   const isTried = (l) => S.tried.includes(l);
 
@@ -111,7 +159,7 @@ export function createSolveMath(deps) {
     return out;
   }
   function place() {
-    const w = S ? cardWidth(fs, stacked(vals().map((v) => v[1])), !!S.q.photo) : 560;
+    const w = S ? cardWidth(fs, isStack(), !!S.q.photo) : 560;
     root.style.width = w + 'px';
     const p = pos || { x: -Math.round(w / 2), y: -240 };
     root.style.left = Math.round(p.x) + 'px';
@@ -124,7 +172,7 @@ export function createSolveMath(deps) {
     root.innerHTML = `
       <div class="s1Head">
         <button type="button" class="s1Grip s1-hit" title="Drag to move the card · double-click to put it back" aria-label="Move the card"><svg aria-hidden="true" width="10" height="16" viewBox="0 0 10 16" fill="#B9A08A"><circle cx="2.5" cy="3" r="1.5"/><circle cx="7.5" cy="3" r="1.5"/><circle cx="2.5" cy="8" r="1.5"/><circle cx="7.5" cy="8" r="1.5"/><circle cx="2.5" cy="13" r="1.5"/><circle cx="7.5" cy="13" r="1.5"/></svg></button>
-        <span class="s1Chip">${esc(topicShort(Q))} · ${esc(String(Q.num || '').replace('#', 'Q'))}</span>
+        <span class="s1Chip">${Q.photo ? esc(topicShort(Q)) + ' · ' + esc(String(Q.num || '').replace('#', 'Q')) : esc(String(Q.num || ''))}</span>
         <span class="s1Aa"><span class="s1AaL">A<span>a</span></span>
           <button type="button" class="s1Btn s1-hit" data-fs="-1" aria-label="Smaller text">−</button>
           <span class="s1FsN"></span>
@@ -155,18 +203,25 @@ export function createSolveMath(deps) {
       const img = body.querySelector('img');
       if (img) { img.className = 's1Photo'; img.style.maxHeight = Math.round(520 * cardWidth(fs, false, true) / 560) + 'px'; img.draggable = false; }
     } else {
-      body.innerHTML = `<div class="s1Q" style="font:500 ${fs}px Fredoka, sans-serif;line-height:1.4"></div>${Q.diagramHtml ? '<div class="s1Fig" title="Drag onto the board to draw on it"><span class="s1FigBox"></span><span class="s1FigTag">drag</span></div>' : ''}`;
+      // A picture or an svg can be dragged out onto the board (the same copy the old card had). A table is just shown.
+      const dragFig = /<(img|svg)\b/i.test(Q.diagramHtml || '');
+      body.innerHTML = `<div class="s1Q" style="font:500 ${fs}px Fredoka, sans-serif;line-height:1.4"></div>${dragFig ? '<div class="s1Fig" title="Drag onto the board to draw on it"><span class="s1FigBox"></span><span class="s1FigTag">drag</span></div>' : ''}`;
       const qt = body.querySelector('.s1Q'); qt.innerHTML = Q.prompt || '';
       deps.renderMath(qt);
       const fig = body.querySelector('.s1Fig');
       if (fig) { fig.querySelector('.s1FigBox').innerHTML = Q.diagramHtml; fig.addEventListener('pointerdown', figDown); }
+      else if (Q.diagramHtml) {
+        const t = document.createElement('div'); t.className = 's1Tbl'; t.innerHTML = Q.diagramHtml;
+        body.style.flexWrap = 'wrap'; body.appendChild(t); deps.renderMath(t);
+      }
     }
     place();
     renderOpts(); renderFoot(); renderInk(); paintStar();
   }
   function renderOpts() {
     if (!S) return;
-    const list = vals(), stack = stacked(list.map((v) => v[1]));
+    if (S.grid) { renderGrid(); return; }
+    const list = vals(), stack = isStack();
     const optH = stack ? Math.round(fs * 2.6) : Math.round(fs * 3.9), ofs = stack ? Math.max(13, Math.round(fs * 0.83)) : fs;
     const el = root.querySelector('.s1Opts');
     el.style.cssText = `display:flex;flex-direction:${stack ? 'column' : 'row'};gap:${stack ? 7 : 8}px;margin-top:16px`;
@@ -186,9 +241,9 @@ export function createSolveMath(deps) {
       const bare = v === '';
       return `<span class="s1Opt" data-opt="${esc(l)}" style="flex:${stack ? 'none' : '1'};min-height:${optH}px;padding:${stack ? '6px 30px 6px 10px' : '0'};border:2px solid ${bd};background:${bg};box-shadow:${sh};opacity:${x ? 0.62 : 1};transform:${tf};animation:${anim};flex-direction:${stack ? 'row' : 'column'};justify-content:${stack ? 'flex-start' : 'center'};gap:${stack ? 10 : 2}px">
         <button type="button" class="s1Let s1-hit" data-pick="${esc(l)}" aria-label="Pick ${esc(l)}" title="Pick ${esc(l)}" style="position:${stack ? 'static' : 'absolute'};width:${stack ? 22 : 18}px;height:${stack ? 22 : 18}px;border:1.5px solid ${bd};background:${dot};color:${fg}">${bare ? '' : esc(l)}</button>
-        <span class="s1OT" style="margin-top:${stack || bare ? 0 : 6}px;font:${p || right ? 600 : 500} ${bare ? Math.round(ofs * 1.15) : ofs}px Fredoka, sans-serif;color:${fg};text-decoration:${x && !bare ? 'line-through' : 'none'}">${esc(bare ? l : v)}</span>
+        <span class="s1OT" style="margin-top:${stack || bare ? 0 : 6}px;font:${p || right ? 600 : 500} ${bare ? Math.round(ofs * 1.15) : ofs}px Fredoka, sans-serif;color:${fg};text-decoration:${x && !bare ? 'line-through' : 'none'}">${bare ? esc(l) : v}</span>
         <button type="button" class="s1X s1-hit" data-x="${esc(l)}" title="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" aria-label="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" style="background:${x ? '#F6E6D0' : '#FFF9F0'};opacity:${x ? 1 : ''}">${svg(x ? ICON.back : ICON.x)}</button>
-        <span class="s1Tag" style="position:${stack ? 'static' : 'absolute'};margin-left:${stack ? 'auto' : 0};color:${tagC}">${esc(tag)}</span>
+        <span class="s1Tag" style="position:${stack ? 'static' : 'absolute'};margin-left:${stack ? 'auto' : 0};color:${tagC}">${esc(tag)}</span>${peerBadge(l)}
       </span>`;
     }).join('');
     el.querySelectorAll('.s1Let').forEach((b) => b.addEventListener('click', () => choose(b.dataset.pick)));
@@ -199,12 +254,103 @@ export function createSolveMath(deps) {
       if (isTried(l) && !isCrossed(l)) return;
       toggleCross(l);
     }));
+    if (!S.q.photo) { deps.renderMath(el); fitCheck(); }
+  }
+  /** A friend's pick, from the room: their initial on the option, ringed green or red once they have checked. */
+  function peerBadge(l) {
+    const p = S.peer;
+    if (!p || !p.pick || p.pick !== l) return '';
+    return `<span class="s1Peer ${p.result || ''}" title="${esc(p.name)}${p.result ? ' · ' + (p.result === 'correct' ? 'right' : 'not yet') : ''}" style="background:${esc(p.color || '#6E5A4C')}">${esc(p.letter)}</span>`;
+  }
+  /**
+   * The first guess at row or stacked is by character count. LaTeX pictures and
+   * wide fractions only show their real width once drawn, so measure: if the row
+   * does not fit, go to stacked rows (and stay there for this question and size).
+   */
+  function fitCheck() {
+    if (!S || S.grid || S.q.photo || S.forceStack || isStack()) return;
+    const me = S;
+    const over = () => {
+      const el = root.querySelector('.s1Opts');
+      if (!el) return false;
+      if (el.scrollWidth > el.clientWidth + 1) return true;
+      return [...el.querySelectorAll('.s1OT')].some((n) => n.scrollWidth > n.parentElement.clientWidth - 6);
+    };
+    const go = () => {
+      if (S !== me || S.forceStack || !over()) return;
+      S.forceStack = true; place(); renderOpts(); renderFoot();
+    };
+    const wait = [...root.querySelectorAll('.s1Opts img')].filter((i) => !i.complete);
+    if (wait.length) Promise.all(wait.map((i) => new Promise((r) => { i.addEventListener('load', r, { once: true }); i.addEventListener('error', r, { once: true }); }))).then(go);
+    requestAnimationFrame(go); setTimeout(go, 600);
+  }
+  /** The typed-answer field of a grid-in question: built once, then only repainted (so typing is never interrupted). */
+  function renderGrid() {
+    const el = root.querySelector('.s1Opts'), Q = S.q;
+    el.style.cssText = 'display:block;margin-top:16px';
+    let inp = el.querySelector('.s1GridIn');
+    if (!inp) {
+      el.innerHTML = '<div class="s1Grid"><input class="s1GridIn s1-hit" type="text" inputmode="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Your answer" placeholder="Your answer"><span class="s1GridTag"></span></div>';
+      inp = el.querySelector('.s1GridIn');
+      inp.value = S.val;
+      inp.addEventListener('input', () => {
+        S.val = inp.value; S.wrongNow = false;
+        clearTimeout(S.sendT);
+        const me = S; S.sendT = setTimeout(() => { if (S === me && !S.status) deps.setAnswer({ val: me.val, result: null }); }, 300);
+        paintGrid(); paintMain();
+      });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); check(); } if (e.key !== 'Escape') e.stopPropagation(); });
+    }
+    paintGrid();
+  }
+  function paintGrid() {
+    const inp = root.querySelector('.s1GridIn'), tag = root.querySelector('.s1GridTag');
+    if (!inp || !S) return;
+    const st = S.status, Q = S.q;
+    inp.style.font = `500 ${fs}px Fredoka, sans-serif`;
+    inp.disabled = !!st;
+    inp.classList.toggle('right', st === 'right' || st === 'shown');
+    inp.classList.toggle('wrong', !!S.wrongNow && !st);
+    let t = '', c = '#8A6A52';
+    if (st === 'right') { t = S.first === S.val.trim() ? 'right · 1st try' : 'right'; c = '#4E7A2E'; }
+    else if (st === 'shown') { t = 'answer · ' + Q.answer; c = '#4E7A2E'; }
+    else if (S.wrongNow) { t = S.tried[0] === S.val.trim() ? 'first try ✗' : 'not this one'; c = '#C2452D'; }
+    tag.textContent = t; tag.style.color = c;
+    const p = S.peer;
+    let b = root.querySelector('.s1Grid .s1Peer');
+    if (p && p.val && !st) {
+      if (!b) { b = document.createElement('span'); root.querySelector('.s1Grid').appendChild(b); }
+      b.className = 's1Peer s1PeerG ' + (p.result || ''); b.style.background = p.color || '#6E5A4C'; b.textContent = p.letter; b.title = p.name + (p.result ? ' · ' + (p.result === 'correct' ? 'right' : 'not yet') : '');
+    } else if (b) b.remove();
+    if (S.fx && S.fx.grid) { const k = S.fx.kind; S.fx = null; if (!calm()) { inp.style.animation = 'none'; void inp.offsetWidth; inp.style.animation = `s1${k} .4s cubic-bezier(.22,.8,.3,1)`; } }
+  }
+  function paintMain() {
+    const m = root.querySelector('.s1Main');
+    if (m && S) m.style.opacity = !S.status && !(S.grid ? S.val.trim() : S.pick) ? 0.55 : 1;
+  }
+  function checkGrid() {
+    const Q = S.q, val = S.val.trim();
+    if (!val) return;
+    if (!Q.answer) { deps.toast('No answer key saved for this one'); return; }
+    clearTimeout(S.sendT);
+    if (!S.first) S.first = val;
+    if (gridMatches(val, Q.answer)) {
+      S.status = 'right'; S.val = val; S.wrongNow = false; S.fx = { grid: true, kind: 'Right' }; S.tEnd = Date.now();
+      deps.setAnswer({ val, result: 'correct' });
+      deps.recordAnswer(Q, true, val);
+    } else {
+      S.tried.push(val); S.wrongNow = true; S.fx = { grid: true, kind: 'Wrong' };
+      deps.setAnswer({ val, result: 'wrong' });
+      deps.recordAnswer(Q, false, val);
+    }
+    renderOpts(); renderFoot(); paintClock();
   }
   function foot() {
     const Q = S.q, st = S.status, tried = S.tried.length;
     if (st === 'right') return S.first === Q.answer ? 'Right on the first try.' : 'Right. Your first try is saved too.';
     if (st === 'shown') return 'Answer shown. Your tries are saved.';
     if (tried) return 'Not this one. Try again, or show the answer.';
+    if (S.grid) return 'Type the answer, then Check. 3/4 and 0.75 both work.';
     return 'Circle an option with the pen to pick it, slash one to cross it out. Tap its dot to pick it.';
   }
   function renderFoot() {
@@ -212,12 +358,12 @@ export function createSolveMath(deps) {
     const Q = S.q, st = S.status, tried = S.tried.length;
     const hasHint = !!(Q.hint && (!Array.isArray(Q.hint) || Q.hint.length));
     const f = root.querySelector('.s1Foot');
-    const stack = stacked(vals().map((v) => v[1]));
+    const stack = isStack();
     f.style.marginTop = (stack ? 16 : 24) + 'px';
     f.innerHTML = `<span class="s1FootT" style="color:${tried && !st ? '#C2452D' : '#8A6A52'}">${esc(foot())}</span>
       ${hasHint && !st && !S.hintOpen ? '<button type="button" class="s1Hold s1-hit" title="Hold to open a hint"><span class="s1HoldFill"></span><span style="position:relative">Hint · hold</span></button>' : ''}
       ${!st && tried ? '<button type="button" class="s1Show s1Press s1-hit">Show answer</button>' : ''}
-      <button type="button" class="s1Main s1Press s1-hit" style="opacity:${!st && !S.pick ? 0.55 : 1}">${st ? 'Next' : 'Check'}<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>`;
+      <button type="button" class="s1Main s1Press s1-hit" style="opacity:${!st && !(S.grid ? S.val.trim() : S.pick) ? 0.55 : 1}">${st ? 'Next' : 'Check'}<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>`;
     f.querySelector('.s1Main').addEventListener('click', check);
     const sh = f.querySelector('.s1Show'); if (sh) sh.addEventListener('click', showAnswer);
     const hb = f.querySelector('.s1Hold');
@@ -238,7 +384,7 @@ export function createSolveMath(deps) {
     v = Math.max(FS_MIN, Math.min(FS_MAX, v));
     if (v === fs) return;
     fs = v; try { deps.storage.setItem(FS_KEY, String(v)); } catch { /* ok */ }
-    if (S) renderBody();
+    if (S) { S.forceStack = false; renderBody(); }
   }
   function choose(l) {
     if (!S || S.status || isTried(l)) return;
@@ -261,6 +407,7 @@ export function createSolveMath(deps) {
   function check() {
     if (!S) return;
     if (S.status) { deps.next(); return; }
+    if (S.grid) { checkGrid(); return; }
     const pick = S.pick, Q = S.q;
     if (!pick) return;
     if (!Q.answer) { deps.toast('No answer key saved for this one'); return; }
@@ -369,7 +516,7 @@ export function createSolveMath(deps) {
     /** Open a question on this page. Call after its board is loaded. */
     show(question) {
       clearInterval(tick); holdStop();
-      S = { q: question, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
+      S = { q: question, grid: isGridIn(question), val: '', wrongNow: false, forceStack: false, peer: null, sendT: 0, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
         xCrossed: new Set(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0 };
       root.style.display = '';
       document.body.classList.add('s1-on');
@@ -391,7 +538,7 @@ export function createSolveMath(deps) {
      * @returns {'drop'|null} 'drop' = it was the stroke that brought an option back; remove it
      */
     onStroke(obj) {
-      if (!S || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || obj.points.length < 4) return null;
+      if (!S || S.grid || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || obj.points.length < 4) return null;
       const rects = optRects();
       if (!touchesArea(obj.points, areaOf(rects))) return null;
       const hit = classify(obj.points, rects);
@@ -403,6 +550,25 @@ export function createSolveMath(deps) {
       if (S.pick === hit.l) S.pick = null;
       renderOpts(); renderFoot();
       return null;
+    },
+    /**
+     * The room's shared answer, as app.js paints it. Only a friend's state shows (as a badge on the
+     * option, or their typed value in a grid-in); it never changes what he has picked himself.
+     * @param {{qid:string,byPeer?:string,pick?:string,val?:string,result?:string|null}|null} st
+     * @param {{mine:boolean,name:string,color:string,letter:string}} [who]
+     */
+    shared(st, who) {
+      if (!S) return;
+      const here = !!st && st.qid === S.q.id;
+      if (here && (!who || who.mine)) return; // his own answer: nothing to show
+      const had = !!S.peer;
+      if (!here) { S.peer = null; if (!had) return; }
+      else S.peer = { pick: st.pick || null, val: st.val || '', result: st.result || null, name: who.name, color: who.color, letter: who.letter };
+      if (S.grid) {
+        const inp = root.querySelector('.s1GridIn');
+        if (S.peer && S.peer.val && inp && !S.status && document.activeElement !== inp && S.peer.val !== S.val) { S.val = S.peer.val; inp.value = S.val; paintMain(); }
+        paintGrid();
+      } else renderOpts();
     },
     /** For tests and the room: who is open. */
     question: q,

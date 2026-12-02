@@ -356,6 +356,21 @@ expect('a stroke away from the options never reaches classify',
   !marks.touchesArea(line(0, 200, 400, 260), marks.areaOf(row)) && marks.touchesArea(line(0, 30, 50, 40), marks.areaOf(row)));
 expect('letters and short answers lay out as a row, long ones stack',
   !marks.stacked(['A', 'B', '2√3', '3√2']) && marks.stacked(['A', 'The hypotenuse is 4']));
+// SAT on the same card: layout counts what is visible, not the LaTeX source
+expect('LaTeX options are measured by what they show (3/4, 6√2, 22% fit a row)',
+  solveMod.visibleLength('$\\frac{3}{4}$') === 3 && solveMod.visibleLength('$6\\sqrt{2}$') === 3 && solveMod.visibleLength('$22\\%$') === 3
+  && !solveMod.optionsStacked(['$\\frac{3}{4}$', '$6\\sqrt{2}$', '$22\\%$', '$\\$20.50$']));
+expect('a long option, a long expression and a plain sentence stack',
+  solveMod.optionsStacked(['$x^2+3x-4=10$', '$1$']) && solveMod.optionsStacked(['A', 'Neither of the two']) && solveMod.visibleLength('The hypotenuse is 4') === 19);
+expect('HTML tags and a math picture are measured as what they show (picture = 5)',
+  solveMod.visibleLength('<b>ab</b>') === 2 && solveMod.visibleLength('<img class="cb-m" src="x.webp">') === 5);
+expect('NUET photo options (empty) still lay out as a row', !solveMod.optionsStacked(['', '', '', '', '']));
+expect('no choices means a typed answer; a photo or an MCQ never is',
+  solveMod.isGridIn({ type: 'gridin', answer: '880' }) && solveMod.isGridIn({ answer: '1' })
+  && !solveMod.isGridIn({ type: 'mcq', choices: { A: '1' } }) && !solveMod.isGridIn({ photo: true, type: 'mcq', choices: { A: '' } })
+  && !solveMod.isGridIn({ choices: { A: '1', B: '2' } }));
+expect('a typed answer matches by value: 3/4 = 0.75, 880 is not 88',
+  solveMod.gridMatches('3/4', '0.75') && solveMod.gridMatches('0.75', '3/4') && solveMod.gridMatches('880', '880') && !solveMod.gridMatches('88', '880') && !solveMod.gridMatches('x', '1'));
 expect('the Aa size and the card position survive bad storage',
   solveMod.readFs({ getItem: () => '99' }) === 18 && solveMod.readFs({ getItem: () => '22' }) === 22
   && solveMod.readPos({ getItem: () => '{oops' }) === null && solveMod.readPos({ getItem: () => '{"x":3,"y":4}' }).y === 4);

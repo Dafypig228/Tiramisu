@@ -1002,7 +1002,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     renderPhotos();
     renderBoard();
     /* ==================== NUET: S1 solving page ==================== */
-    if (q.photo && q.id !== 'empty') solve.show(q); else solve.hide();
+    if (q.id !== 'empty') { solve.show(q); if (answerState && answerState.qid === q.id) paintAnswer(); } else solve.hide(); // SAT and NUET share the one card
     /* END NUET */
     if (!fromRemote && !forceReload) broadcastBoard(true);
     else snapshotSynced();
@@ -1026,6 +1026,8 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   function paintAnswer() {
     const q = currentQ();
     const st = answerState && answerState.qid === q.id ? answerState : null;
+    // The S1 card shows a friend's pick or typed answer as a badge; same answer_state message as before.
+    if (solve.active()) solve.shared(st, st && { mine: st.byPeer === peerId, name: st.by || 'Friend', color: st.color, letter: initial(st.by) });
     document.querySelectorAll('#qChoices .choice-chip').forEach(c => { c.classList.remove('selected', 'correct', 'wrong'); const t = c.querySelector('.pick-by'); if (t) t.remove(); });
     const field = document.getElementById('gridInField');
     field.classList.remove('correct', 'wrong');
