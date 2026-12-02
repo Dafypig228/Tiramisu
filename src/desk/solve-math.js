@@ -78,7 +78,7 @@ export function visibleLength(v) {
  * fewer), else stacked rows. @param {string[]} values
  */
 export function optionsStacked(values) {
-  return values.some((v) => visibleLength(v) > 9);
+  return values.some((v) => visibleLength(v) > 9 || v.includes('class="wq-opt"')); // a picture option (ingested paper) gets a row of its own
 }
 
 /** A question with no choices is answered by typing it (SAT grid-in). @param {Object} q */

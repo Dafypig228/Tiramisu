@@ -546,6 +546,14 @@ try {
   fail(`tools/check_cards.js failed:\n${String(e.stdout || e.message).trim()}`);
 }
 
+// ---- 7. PDF ingest: the layout rules on made-up pages, records, storage and the card question ----
+try {
+  const { runIngestChecks } = await import(pathToFileURL(join(root, 'tools/check_ingest.mjs')).href);
+  await runIngestChecks(expect);
+} catch (e) {
+  fail(`tools/check_ingest.mjs: ${e.stack || e.message}`);
+}
+
 // ---- report ----
 if (problems.length) {
   console.error(problems.join('\n'));

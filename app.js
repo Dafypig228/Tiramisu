@@ -22,6 +22,8 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from '
 // accounts + sync (new behaviour lives in core/; app.js only wires it)
 import * as changes from './src/core/changes.js';
 import { idbGet, idbKeys, idbSet } from './src/core/db.js';
+import { loadWorldQuestions } from './src/world/ingest/store.js';
+import { ingestPdf } from './src/features/ingest/pdf-upload.js';
 import { createAccount, parseAuthReturn } from './src/core/account.js';
 import { createSync, settingsAreDefault } from './src/core/sync.js';
 
@@ -240,6 +242,12 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     // Called with what the pull wrote, so the screen can catch up.
     onApplied: async (info) => {
       try {
+        if (info.kv.some(k => k.startsWith('world:'))) { // an ingested paper arrived from another device
+          if (await loadWorldQuestions(QUESTIONS, { get: idbGet, keys: idbKeys })) {
+            try { QUESTIONS.forEach(q => { if (!TOPICS.includes(q.topic)) TOPICS.push(q.topic); }); } catch (e) {}
+            initTopicDropdown(); renderQuestionBrowser(); updateNavText();
+          }
+        }
         if (info.nuet.length) {
           const curId = QUESTIONS.length ? currentQ().id : null;
           const have = new Set((await nuetAll()).map(r => r.id));
@@ -3074,7 +3082,26 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     initTopicDropdown(); renderQuestionBrowser();
     if (n) { toast(`Added ${n} NUET question${n > 1 ? 's' : ''}`); const idx = QUESTIONS.findIndex(q => q.id === first); if (idx > -1) switchQuestion(idx); }
   }
+  /* A PDF with a text layer: drop = read = commit. One summary line and the flags, nothing to accept. */
+  async function nuetIngestPdfs(pdfs) {
+    const box = document.getElementById('nuetPdf'), line = document.getElementById('nuetPdfLine'), list = document.getElementById('nuetPdfFlags');
+    box.style.display = ''; list.innerHTML = '';
+    for (const f of pdfs) {
+      try {
+        const r = await ingestPdf(f, { get: idbGet, set: idbSet, keys: idbKeys }, { onStatus: (t) => { line.textContent = t; } });
+        line.textContent = r.error || r.line;
+        (r.flags || []).forEach(fl => { const li = document.createElement('li'); li.textContent = (fl.n ? 'Q' + fl.n + ': ' : '') + fl.text; list.appendChild(li); });
+        if (!r.error && !r.already) {
+          const had = new Set(QUESTIONS.map(q => q.id));
+          await loadWorldQuestions(QUESTIONS, { get: idbGet, keys: idbKeys });
+          QUESTIONS.filter(q => !had.has(q.id)).forEach(q => nuetUI.added.push(q.id));
+        }
+      } catch (e) { console.warn('pdf ingest', e); line.textContent = f.name + ': could not be read (' + (e && e.message || e) + ')'; }
+    }
+  }
   function nuetAddFiles(files) {
+    const pdfs = [...files].filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+    if (pdfs.length) nuetIngestPdfs(pdfs);
     const imgs = [...files].filter(f => f.type.startsWith('image/'));
     imgs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     imgs.forEach(f => nuetUI.queue.push({ file: f, url: URL.createObjectURL(f) }));
@@ -3589,6 +3616,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     initTopicDropdown();
     resizeCanvas();
     await loadNuetQuestions(QUESTIONS);
+    await loadWorldQuestions(QUESTIONS, { get: idbGet, keys: idbKeys }); // ingested PDFs (world:* keys in the synced store)
     if (currentExam === 'nuet' && !examQs().length) { currentExam = 'sat'; writeExam(localStorage, 'sat'); } // remembered NUET, but none on this device
     initTopicDropdown();
     if (!window.supabase && window.__libsReady) await Promise.race([window.__libsReady, new Promise(r => setTimeout(r, 4000))]);

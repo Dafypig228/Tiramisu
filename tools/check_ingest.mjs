@@ -1,0 +1,179 @@
+/**
+ * tools/check_ingest.mjs — the PDF ingest, on small made-up pages.
+ *
+ * Called from tools/check.mjs, so it runs in CI where his PDFs are not. The
+ * "pages" below are hand-built text runs and ruling lines in the parser's page
+ * model (src/world/ingest/pdf.js). No sentence here comes from any real paper.
+ */
+import { parsePaper, ctType, buildLines, findTables, parseAnswerKey, bodyFontSize } from '../src/world/ingest/pdf.js';
+import { buildPaper, paperLabel, paperShort, summaryLine } from '../src/world/ingest/records.js';
+import { worldToQ, tableHtml, textHtml } from '../src/world/ingest/toq.js';
+import { examOf } from '../src/world/exam.js';
+import { savePaper, loadWorldQuestions, findSource, WORLD } from '../src/world/ingest/store.js';
+
+/** One text run. y is the baseline from the top of the page. */
+const T = (s, x0, y1, o = {}) => {
+  const fs = o.fs ?? 11, w = o.w ?? s.length * fs * 0.5;
+  return { s, x0, x1: x0 + w, y0: y1 - fs * 0.85, y1, fs, bold: !!o.bold, rot: false };
+};
+const H = (x0, x1, y) => ({ x0, x1, y0: y, y1: y });
+const V = (x, y0, y1) => ({ x0: x, x1: x, y0, y1 });
+const R = (x0, y0, x1, y1) => ({ x0, y0, x1, y1 });
+const page = (n, items, lines = [], shapes = []) => ({ n, w: 595, h: 842, items, lines, shapes });
+
+function options(x, y, texts, step = 25) {
+  return texts.flatMap((t, i) => [T('ABCDE'[i], x, y + i * step, { bold: true, w: 8 }), T(t, x + 21, y + i * step - 1)]);
+}
+
+/** A three-page paper: a Critical Thinking question with a glued number, a table question with an option grid, a question over a page break with picture options, and a key. */
+function fixture() {
+  const p1 = [
+    T('3', 295, 45, { w: 6 }), T('© UCLES 2099', 50, 804, { fs: 8 }),
+    // Q1: the number is glued to the first line, and sits left of the body column
+    T('1 The council banned cars from the centre.', 50, 100, { w: 250 }),
+    T('Traffic fell, so the ban worked well overall.', 80, 112.6, { w: 250 }),
+    T('Shops downtown still reported fewer visitors.', 80, 125.2, { w: 250 }),
+    T('Which one of the following is the main conclusion of the above argument?', 80, 152, { w: 380 }),
+    ...options(80, 182, ['The ban worked.', 'Shops lost visitors.', 'Cars are bad.', 'Traffic fell by half.', 'Nothing changed.']),
+    // Q2: a table, then an option grid (A B / C D / E), one option with a superscript
+    T('2', 51, 330, { bold: true, w: 6 }),
+    T('A box has the sizes in the table below.', 80, 330, { w: 250 }),
+    T('wide', 90, 356), T('tall', 160, 356), T('deep', 230, 356),
+    T('3', 90, 372), T('4', 160, 372), T('5', 230, 372),
+    T('How many cubic units does the box hold?', 80, 420, { w: 250 }),
+    T('A', 80, 450, { bold: true, w: 8 }), T('60 m', 101, 449, { w: 20 }), T('3', 121.5, 445, { fs: 7, w: 4 }),
+    T('B', 280, 450, { bold: true, w: 8 }), T('12', 301, 449),
+    T('C', 80, 475, { bold: true, w: 8 }), T('47', 101, 474),
+    T('D', 280, 475, { bold: true, w: 8 }), T('33', 301, 474),
+    T('E', 80, 500, { bold: true, w: 8 }), T('9', 101, 499),
+    // Q3 begins low on the page and continues on the next one
+    T('3', 51, 700, { bold: true, w: 6 }),
+    T('Two friends are comparing how far they walked,', 80, 700, { w: 300 }),
+  ];
+  const l1 = [H(80, 280, 340), H(80, 280, 360), H(80, 280, 380), V(80, 340, 380), V(150, 340, 380), V(220, 340, 380), V(280, 340, 380)];
+  const p2 = [
+    T('4', 295, 45, { w: 6 }), T('© UCLES 2099', 50, 804, { fs: 8 }),
+    T('and each says the other went further.', 80, 100, { w: 250 }),
+    T('How far did the first friend walk?', 80, 150, { w: 250 }),
+    ...options(80, 180, ['2 km', '3 km', '4 km', '5 km', '6 km']),
+    T('4', 51, 330, { bold: true, w: 6 }),
+    T('The picture below shows a plan.', 80, 330, { w: 250 }),
+    T('Which one of the following shapes can be drawn from the plan?', 80, 460, { w: 330 }),
+    T('A', 80, 490, { bold: true, w: 8 }), T('B', 280, 490, { bold: true, w: 8 }),
+    T('C', 80, 600, { bold: true, w: 8 }), T('D', 280, 600, { bold: true, w: 8 }),
+    T('E', 80, 710, { bold: true, w: 8 }),
+  ];
+  const s2 = [R(100, 350, 260, 440),                          // the figure in the stem
+    R(110, 500, 160, 560), R(310, 500, 360, 560), R(110, 610, 160, 670), R(310, 610, 360, 670), R(110, 720, 160, 780)];  // five picture options
+  const key = [T('Answer key', 80, 90, { bold: true, w: 70 })];
+  const ans = ['E', 'C', 'A', 'D', 'B', 'B', 'A', 'C'];
+  ans.forEach((a, i) => { key.push(T(String(i + 1), 100, 130 + i * 15, { w: 6 })); key.push(T(a, 180, 130 + i * 15, { w: 7 })); });
+  return [page(1, p1, l1), page(2, p2, [], s2), page(3, key)];
+}
+
+export async function runIngestChecks(expect) {
+  const pages = fixture();
+  const out = parsePaper(pages);
+  const q = (n) => out.questions.find((x) => x.n === n);
+
+  // numbers: bold, glued, in sequence; the key page is not a question page
+  expect('ingest: finds questions 1 to 4', out.questions.map((x) => x.n).join(',') === '1,2,3,4');
+  expect('ingest: the glued number "1 The council..." is split off the text', q(1) && q(1).stimulus.startsWith('The council banned cars') && !/^1\b/.test(q(1).stimulus));
+  expect('ingest: the key lists 8 and the paper has 4, so 5 to 8 are reported missing', out.missing.join(',') === '5,6,7,8');
+  expect('ingest: page furniture (page number, copyright) is not question text', !out.questions.some((x) => /UCLES|^\d+$/.test(x.text)));
+
+  // answers
+  expect('ingest: answers come from the key page', q(1).answer === 'E' && q(2).answer === 'C' && q(4).answer === 'D');
+  const k = parseAnswerKey(pages, 11);
+  expect('ingest: parseAnswerKey reads number-letter rows and finds the page', k.firstPage === 2 && k.map[8] === 'C');
+  const glueKey = [page(1, [T('Correct Answer', 50, 60, { w: 80 }), ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n, i) => T(`${n}. ${'ABCDEABCD'[i]}`, 100, 100 + i * 14, { w: 20 }))])];
+  expect('ingest: a key written "1. A" in one run is read too', parseAnswerKey(glueKey, 11).map[9] === 'D');
+
+  // options and the column rule
+  expect('ingest: Q1 has five options, text on the letter\'s row', Object.keys(q(1).options).join('') === 'ABCDE' && q(1).options.D === 'Traffic fell by half.');
+  expect('ingest: Q2 options in a grid keep their own cell', q(2).options.B === '12' && q(2).options.D === '33' && q(2).options.E === '9');
+  expect('ingest: a superscript run becomes $^{3}$', q(2).options.A === '60 m$^{3}$');
+  expect('ingest: Q3 continues on the next page and takes its options there', q(3).pages.join() === '1,2' && q(3).options.C === '4 km' && /^Two friends.*each says the other went further\./.test(q(3).text));
+  expect('ingest: Q4 starts a new question on page 2, not part of Q3', !/picture below/.test(q(3).text));
+
+  // tables
+  expect('ingest: Q2 has a real table from the ruling lines', q(2).tables.length === 1 && q(2).tables[0].length === 2 && q(2).tables[0][0].join('|') === 'wide|tall|deep' && q(2).tables[0][1].join('|') === '3|4|5');
+  expect('ingest: the table is a [[table:0]] placeholder in the text, and its words are not', /\[\[table:0\]\]/.test(q(2).text) && !/wide/.test(q(2).text));
+  const emptyGrid = findTables([H(0, 90, 0), H(0, 90, 30), H(0, 90, 60), V(0, 0, 60), V(45, 0, 60), V(90, 0, 60)], [], 11);
+  expect('ingest: a drawn grid with no words in it is not a table', emptyGrid.length === 0);
+
+  // figures and picture options
+  expect('ingest: Q4 has one figure from the drawing in the stem', q(4).figures.length === 1 && q(4).figures[0].page === 2);
+  expect('ingest: Q4 picture options: one crop per letter, letter included', Object.keys(q(4).optionImages).join('') === 'ABCDE' && q(4).optionImages.D.box.y0 < 600 + 1);
+  expect('ingest: picture options are not also figures', q(4).figures.length === 1);
+
+  // CT: stimulus split and type
+  expect('ingest: Q1 is Critical Thinking, main conclusion, with the argument split off', q(1).skill === 'CT' && q(1).ctype === 'main conclusion' && /^Which one of the following is the main conclusion/.test(q(1).text) && q(1).stimulus.includes('Shops downtown'));
+  expect('ingest: the argument is two lines of one paragraph, joined', !q(1).stimulus.includes('\n'));
+  expect('ingest: Q2 is Problem Solving, nothing split off', q(2).skill === 'PS' && q(2).stimulus === null);
+  const wording = [
+    ['Which one of the following best expresses the main conclusion of the above argument?', 'main conclusion'],
+    ['Which one of the following can be drawn as a conclusion from the above passage?', 'drawing a conclusion'],
+    ['Which one of the following is an underlying assumption of the above argument?', 'assumption'],
+    ['Which one of the following, if true, most strengthens the above argument?', 'strengthen'],
+    ['Which one of the following, if true, most weakens the above argument?', 'weaken'],
+    ['Which one of the following best expresses the flaw in the above argument?', 'flaw'],
+    ['Which one of the following most closely parallels the reasoning used in the above argument?', 'matching arguments'],
+    ['Which one of the following illustrates the principle used in the above argument?', 'principle'],
+    ['How many cubic units does the box hold?', null],
+    ['What is the lowest price he can pay?', null],
+  ];
+  expect('ingest: type tags from the wording', wording.every(([t, want]) => ctType(t) === want));
+
+  // text lines
+  const lines = buildLines([T('2 m', 80, 100, { w: 17 }), T('2 ', 97, 96, { fs: 7, w: 4 }), T('is $5.00', 101, 100, { w: 30 })], 11);
+  expect('ingest: a dollar sign is escaped and a superscript is inline', lines.length === 1 && lines[0].text === '2 m$^{2}$ is \\$5.00');
+  expect('ingest: body font size is the commonest one', bodyFontSize(pages) === 11);
+
+  // records: ids, source, links, schema
+  const sha = 'ab12cd34ef56'.repeat(5) + 'abcd';
+  const a = buildPaper(out, { sha256: sha, name: 'TSA_Oxford_2017_Section_1_with_answers.pdf', pages: 3 }, { now: 1 });
+  const b = buildPaper(parsePaper(fixture()), { sha256: sha, name: 'TSA_Oxford_2017_Section_1_with_answers.pdf', pages: 3 }, { now: 2 });
+  const c = buildPaper(parsePaper(fixture()), { sha256: 'ff'.repeat(32), name: 'x.pdf', pages: 3 });
+  expect('ingest: the records pass world/schema validate()', a.problems.length === 0);
+  expect('ingest: ids are stable across re-uploads (same file, same ids)', a.records.map((r) => r.id).join() === b.records.map((r) => r.id).join());
+  expect('ingest: a different file gets different ids', !c.records.some((r) => a.records.some((s) => s.id === r.id)));
+  expect('ingest: ids are derived from the sha and the number', a.records.some((r) => r.id === `q:${sha.slice(0, 12)}-14`) === false && a.records.some((r) => r.id === `q:${sha.slice(0, 12)}-3`));
+  expect('ingest: no duplicate ids in one paper', new Set(a.records.map((r) => r.id)).size === a.records.length);
+  expect('ingest: the argument is a passage record linked in_context from its question', a.records.some((r) => r.kind === 'passage' && r.props.for === `q:${sha.slice(0, 12)}-1`) && a.links.some((l) => l.rel === 'in_context' && l.from === `q:${sha.slice(0, 12)}-1`));
+  expect('ingest: each figure is linked figure_of its question and has a crop job', a.links.filter((l) => l.rel === 'figure_of').length === 6 && a.cropJobs.length === 6);
+  expect('ingest: records keep the place in the source as page fractions', a.records.filter((r) => r.kind === 'question').every((r) => r.origin.place.box.every((v) => v >= 0 && v <= 1)));
+  expect('ingest: the source record holds sha256 and name but not the file', a.records[0].kind === 'source' && a.records[0].props.sha256 === sha && a.records[0].props.name.endsWith('.pdf'));
+  expect('ingest: layer text is marked text_from layer, not verified', a.records.filter((r) => r.kind === 'question').every((r) => r.props.text_from === 'layer' && r.props.verified === false));
+  expect('ingest: label and short label', paperLabel('TSA_Oxford_2017_Section_1_with_answers.pdf') === 'TSA Oxford 2017 Section 1' && paperShort('TSA Oxford 2017 Section 1') === 'TSA 2017');
+  expect('ingest: the summary line is one plain line', /^TSA Oxford 2017 Section 1: 4 questions, 4 answers, 1 CT \/ 3 PS/.test(summaryLine(a.summary)));
+
+  // what the card gets
+  const recs = new Map(a.records.map((r) => [r.id, r]));
+  for (const r of a.records) if (r.kind === 'figure') r.props.image = 'data:image/png;base64,AAAA';
+  const qc = worldToQ(recs.get(`q:${sha.slice(0, 12)}-1`), recs);
+  expect('ingest: the card question is a NUET mcq with a chip like "TSA 2017 · Q1"', qc.exam === 'nuet' && qc.type === 'mcq' && qc.num === 'TSA 2017 · Q1' && qc.topic === 'NUET · Critical thinking' && qc.answer === 'E');
+  expect('ingest: examOf says NUET for an ingested question', examOf(qc) === 'nuet');
+  expect('ingest: the argument shows above the question stem', qc.prompt.indexOf('The council banned') > -1 && qc.prompt.indexOf('The council banned') < qc.prompt.indexOf('Which one of the following'));
+  const q2c = worldToQ(recs.get(`q:${sha.slice(0, 12)}-2`), recs);
+  expect('ingest: a table shows as a real <table> in the prompt', /<table/.test(q2c.prompt) && /<td[^>]*>wide<\/td>/.test(q2c.prompt) && !/\[\[table/.test(q2c.prompt));
+  expect('ingest: a superscript shows as <sup>', /60 m<sup>3<\/sup>/.test(q2c.choices.A));
+  const q4c = worldToQ(recs.get(`q:${sha.slice(0, 12)}-4`), recs);
+  expect('ingest: picture options show as images; the figure goes in diagramHtml', /<img/.test(q4c.choices.C) && /<img/.test(q4c.diagramHtml));
+  expect('ingest: a dollar sign is its own text node, so KaTeX leaves it alone', textHtml('costs \\$2 and \\$3') === '<p>costs <span>$</span>2 and <span>$</span>3</p>');
+  expect('ingest: table html escapes its cells', tableHtml([['<b>', 'a&b']]).includes('&lt;b&gt;') && tableHtml([['<b>', 'a&b']]).includes('a&amp;b'));
+  // storage: one key per record in the key/value store that sync already carries
+  const mem = new Map();
+  const kv = { get: async (k) => (mem.has(k) ? JSON.parse(JSON.stringify(mem.get(k))) : null), set: async (k, v) => { mem.set(k, JSON.parse(JSON.stringify(v))); }, keys: async () => [...mem.keys()] };
+  const first = await savePaper(kv, a);
+  expect('ingest: every record is one world:<id> key', first.written === a.records.length && mem.has(WORLD + `q:${sha.slice(0, 12)}-1`) && [...mem.keys()].every((k) => k.startsWith(WORLD)));
+  const again = await savePaper(kv, a);
+  expect('ingest: dropping the same file again writes nothing new', again.written === 0 && again.skipped === a.records.length && !!(await findSource(kv, sha)));
+  const bank = [];
+  expect('ingest: the questions load back for the picker, in paper order', (await loadWorldQuestions(bank, kv)) === 4 && bank.map((x) => x.num).join() === 'TSA 2017 \u00b7 Q1,TSA 2017 \u00b7 Q2,TSA 2017 \u00b7 Q3,TSA 2017 \u00b7 Q4');
+  expect('ingest: loading twice does not duplicate', (await loadWorldQuestions(bank, kv)) === 0 && bank.length === 4);
+  const src = mem.get(WORLD + 'src:' + sha); mem.delete(WORLD + 'src:' + sha);
+  expect('ingest: a paper without its source record (an interrupted drop) is not shown', (await loadWorldQuestions([], kv)) === 0);
+  mem.set(WORLD + 'src:' + sha, src);
+  expect('ingest: with the source back it is shown again', (await loadWorldQuestions([], kv)) === 4);
+}

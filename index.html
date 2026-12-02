@@ -575,6 +575,7 @@
     .nuet-ans button { all:unset; cursor:pointer; flex:1; min-width:52px; height:48px; display:flex; align-items:center; justify-content:center; font:600 18px Fredoka,sans-serif; background:var(--wh); color:var(--tx); border:2px solid var(--k); border-radius:14px; box-shadow:0 3px 0 var(--k); transform-origin:50% 100%; transition:translate .26s var(--settle), scale .26s var(--settle), box-shadow .26s var(--settle); }
     .nuet-ans button:active { translate:0 2px; scale:1.025 .92; box-shadow:0 0 0 var(--k); transition-duration:.08s; }
     .nuet-ans button.nk { flex:.8; font-size:14px; font-weight:500; }
+    .nuet-pdf { font-size:14px; } .nuet-pdf p { margin:0 0 6px; font-weight:500; } .nuet-pdf ul { margin:0; padding-left:20px; color:#6E5A4C; font-size:13px; max-height:160px; overflow:auto; }
     .nuet-hint { margin:10px 0 0; font-size:12px; color:#6E5A4C; text-align:center; }
     .nuet-photo { display:block; max-width:100%; max-height:calc(100vh - 480px); min-height:160px; object-fit:contain; border-radius:10px; }
     .question-card.nuet #qChoices { display:flex !important; gap:8px; }
@@ -1164,8 +1165,9 @@
       <select id="nuetSection"><option>Math</option><option>Critical thinking</option><option>Problem solving</option></select>
       <button class="tbtn bordered" id="nuetClose">Done</button></div>
     <div id="nuetPick" class="nuet-pick">
-      <label class="nuet-drop"><input type="file" id="nuetFiles" accept="image/*" multiple hidden>
-        <span>Choose photos, drop them here, or paste one (Ctrl+V)</span><small>One photo = one question. They're saved on this device only.</small></label>
+      <label class="nuet-drop"><input type="file" id="nuetFiles" accept="image/*,application/pdf,.pdf" multiple hidden>
+        <span>Choose photos or a PDF, drop them here, or paste one (Ctrl+V)</span><small>One photo = one question. A PDF with a text layer (a paper with its answers) is read whole.</small></label>
+      <div id="nuetPdf" class="nuet-pdf" style="display:none"><p id="nuetPdfLine"></p><ul id="nuetPdfFlags"></ul></div>
       <button class="tbtn bordered" id="nuetDelBtn">Delete the current NUET question</button>
     </div>
     <div id="nuetStep" style="display:none">
