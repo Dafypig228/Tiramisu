@@ -32,6 +32,8 @@
  * footnote kept in the text) goes into `flags`.
  */
 
+import { decodeFonts, dropRunning } from './decode.js';
+
 const OPT_LETTERS = ['A', 'B', 'C', 'D', 'E'];
 
 /* ------------------------------------------------------------------ helpers */
@@ -58,7 +60,7 @@ const FURNITURE = /©|UCLES|\[?\s*Turn over|BLANK PAGE|END OF TEST|^PV\d+$/i;
 function isFurniture(it, page) {
   if (FURNITURE.test(it.s.trim())) return true;
   const band = it.y1 < page.h * 0.075 || it.y1 > page.h * 0.925;
-  return band && /^\d{1,3}$/.test(it.s.trim());
+  return band && /^\d{1,3}$/.test(it.s.trim()) && cx(it) > page.w * 0.3 && cx(it) < page.w * 0.7; // a page number is centred; a question number sits at the left margin, even near the top
 }
 
 function usableItems(page) {
@@ -267,7 +269,7 @@ const CT_RULES = [
   ['assumption', /\bassumption\b|\bassumes?\b/],
   ['strengthen', /\bstrengthen|\bsupports? the (above |preceding )?(argument|conclusion)|add(s)? (the )?most (support|weight)/],
   ['weaken', /\bweaken|\bundermine|cast(s)? (the )?most doubt/],
-  ['drawing a conclusion', /drawn as a conclusion|conclusion (that )?(can|could|may) (be )?(properly |reliably )?drawn|can be (properly )?concluded|\bfollows? (logically |most closely )?from|\bconclusion\b/],
+  ['drawing a conclusion', /best supported by|supported by the (above )?(passage|argument|statements?)|drawn as a conclusion|conclusion (that )?(can|could|may) (be )?(properly |reliably )?drawn|can be (properly )?concluded|\bfollows? (logically |most closely )?from|\bconclusion\b/],
   ['explanation', /\bexplain|\bresolve|\bparadox|\breconcile/],
 ];
 
@@ -572,8 +574,15 @@ function hasContent(page, top, bot) {
  *   missing: number[], flags: string[], keyPage: number,
  * }}
  */
-export function parsePaper(pages) {
+export function parsePaper(rawPages) {
   const flags = [];
+  // 1. fonts that give glyph ids instead of letters are decoded, or the file is refused; running headers and footers go
+  const dec = decodeFonts(rawPages);
+  if (dec.refused) {
+    return { questions: [], answers: {}, expected: 0, missing: [], flags: [], keyPage: -1, titleYear: null, pageSizes: [], refused: dec.refused, decoded: dec.decoded, borderline: false };
+  }
+  const pages = dropRunning(dec.pages).pages;
+  if (dec.unmapped.length) flags.push(`${dec.unmapped.length} sign${dec.unmapped.length > 1 ? 's' : ''} in decoded text could not be mapped (U+${dec.unmapped.map((c) => c.toString(16).toUpperCase().padStart(4, '0')).join(', U+')})`);
   const body = bodyFontSize(pages);
   const key = parseAnswerKey(pages, body);
   const qPages = key.firstPage >= 0 ? pages.slice(0, key.firstPage) : pages;
@@ -625,5 +634,6 @@ export function parsePaper(pages) {
   for (const p of pages.slice(0, 3)) for (const it of p.items) for (const m of it.s.matchAll(/(?:^|\D)((?:19|20)\d{2})(?!\d)/g)) years.set(+m[1], (years.get(+m[1]) || 0) + 1);
   let titleYear = null, ymax = 0;
   for (const [y, n] of years) if (n > ymax) { titleYear = y; ymax = n; }
-  return { questions, answers: key.map, expected, missing, flags, keyPage: key.firstPage, titleYear, pageSizes: pages.map((p) => ({ n: p.n, w: p.w, h: p.h })) };
+  if (dec.borderline) for (const q of questions) q.flags.push('the text was decoded from a font without a letter map and the match is borderline: check it against the page');
+  return { questions, answers: key.map, expected, missing, flags, keyPage: key.firstPage, titleYear, decoded: dec.decoded, borderline: dec.borderline, pageSizes: pages.map((p) => ({ n: p.n, w: p.w, h: p.h })) };
 }

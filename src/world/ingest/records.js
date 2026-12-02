@@ -24,6 +24,9 @@ import { paperLabel, paperShortOf } from './picker.js';
 
 export { paperLabel };
 
+/** Bump when parsing changes what a paper's records mean: a paper read by an older reader is re-read when its file is dropped again (store.js rereadReason). */
+export const PARSER_VERSION = 2;
+
 /** The short form for the chip: "TSA Oxford 2017 Section 1" -> "TSA 2017". */
 export function paperShort(label) {
   return paperShortOf({ name: label });
@@ -96,7 +99,7 @@ export function buildPaper(parsed, file, opts = {}) {
 
   const source = {
     id: sourceId, kind: 'source', v: 1, origin: { source: sourceId },
-    props: { format: 'pdf', sha256: file.sha256, name: file.name, label, short, pdf_year: parsed.titleYear ?? null, pages: file.pages, questions: qids, exam: 'nuet', added: opts.now ?? Date.now() },
+    props: { format: 'pdf', sha256: file.sha256, name: file.name, label, short, pdf_year: parsed.titleYear ?? null, parser: PARSER_VERSION, decoded: (parsed.decoded || []).map((d) => ({ font: d.font, offset: d.offset, score: d.score })), pages: file.pages, questions: qids, exam: 'nuet', added: opts.now ?? Date.now() },
     provenance: prov,
   };
   records.unshift(source);

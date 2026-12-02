@@ -18,7 +18,7 @@
 
 // pdf.js operator numbers (OPS) and path-data codes (DrawOPS) as of pdfjs-dist 6.
 // They are read from the library's own OPS when it is handed in; these are the fallback.
-const FALLBACK_OPS = { save: 10, restore: 11, transform: 12, stroke: 20, closeStroke: 21, fill: 22, eoFill: 23, fillStroke: 24, eoFillStroke: 25, closeFillStroke: 26, closeEOFillStroke: 27, endPath: 28, constructPath: 91, paintFormXObjectBegin: 74, paintFormXObjectEnd: 75, shadingFill: 62, paintImageXObject: 85, paintInlineImageXObject: 86, paintImageMaskXObject: 83, paintSolidColorImageMask: 90 };
+const FALLBACK_OPS = { save: 10, restore: 11, transform: 12, stroke: 20, closeStroke: 21, fill: 22, eoFill: 23, fillStroke: 24, eoFillStroke: 25, closeFillStroke: 26, closeEOFillStroke: 27, endPath: 28, constructPath: 91, paintFormXObjectBegin: 74, paintFormXObjectEnd: 75, shadingFill: 62, setStrokeGray: 56, setFillGray: 57, setStrokeRGBColor: 58, setFillRGBColor: 59, paintImageXObject: 85, paintInlineImageXObject: 86, paintImageMaskXObject: 83, paintSolidColorImageMask: 90 };
 const PATH = { move: 0, line: 1, curve: 2, quad: 3, close: 4 };
 
 const BOLD = /bold|black|heavy|demi|semibold/i;
@@ -62,7 +62,7 @@ export async function extractPage(page, lib, fontNames) {
     if (typeof it.str !== 'string' || it.str.trim() === '') continue;
     let name = fontNames.get(it.fontName);
     if (name === undefined) {
-      try { const f = page.commonObjs.get(it.fontName); name = (f && f.name) || ''; } catch { name = ''; }
+      try { const f = page.commonObjs.get(it.fontName); name = (f && f.name) || ''; fontNames.set('comp:' + it.fontName, !!(f && f.composite)); } catch { name = ''; }
       fontNames.set(it.fontName, name);
     }
     const [a, b, c, d, e, f] = it.transform;
@@ -79,12 +79,15 @@ export async function extractPage(page, lib, fontNames) {
       if (b > 0) { x0 = px - fs * 0.85; x1 = px + fs * 0.2; y0 = h - (py + len); y1 = h - py; }
       else { x0 = px - fs * 0.2; x1 = px + fs * 0.85; y0 = h - py; y1 = h - (py - len); }
     }
-    items.push({ s: it.str, x0, y0, x1, y1, fs, bold: BOLD.test(name), rot });
+    items.push({ s: it.str, x0, y0, x1, y1, fs, bold: BOLD.test(name), rot, font: it.fontName, fname: name, comp: !!fontNames.get('comp:' + it.fontName) });
   }
 
   const lines = [], shapes = [];
   const toTop = (box) => ({ x0: box[0] - view[0], x1: box[2] - view[0], y0: h - (box[3] - view[1]), y1: h - (box[1] - view[1]) });
   let ctm = [1, 0, 0, 1, 0, 0];
+  // White ink is invisible on the page: a white frame or a white background is not a drawing (some papers box every question in white lines).
+  let fillWhite = false, strokeWhite = false;
+  const isWhite = (a) => { const v = Array.isArray(a) ? a[0] : a; return typeof v === 'string' ? /^#f{6}$/i.test(v) : Number(v) >= 0.98; };
   const stack = [];
   const paintOps = new Set([OPS.stroke, OPS.closeStroke, OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
   const strokeOps = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke]);
@@ -92,8 +95,10 @@ export async function extractPage(page, lib, fontNames) {
   let clipBox = null;
   for (let i = 0; i < ol.fnArray.length; i++) {
     const fn = ol.fnArray[i], args = ol.argsArray[i];
-    if (fn === OPS.save) stack.push(ctm);
-    else if (fn === OPS.restore) { if (stack.length) ctm = stack.pop(); clipBox = null; }
+    if (fn === OPS.save) stack.push([ctm, fillWhite, strokeWhite]);
+    else if (fn === OPS.restore) { if (stack.length) [ctm, fillWhite, strokeWhite] = stack.pop(); clipBox = null; }
+    else if (fn === OPS.setFillRGBColor || fn === OPS.setFillGray) fillWhite = isWhite(args);
+    else if (fn === OPS.setStrokeRGBColor || fn === OPS.setStrokeGray) strokeWhite = isWhite(args);
     else if (fn === OPS.shadingFill) {
       if (clipBox) {
         const b = toTop(clipBox);
@@ -101,8 +106,8 @@ export async function extractPage(page, lib, fontNames) {
       }
     }
     else if (fn === OPS.transform) ctm = mul(ctm, args);
-    else if (fn === OPS.paintFormXObjectBegin) { stack.push(ctm); if (args && args[0]) ctm = mul(ctm, args[0]); }
-    else if (fn === OPS.paintFormXObjectEnd) { if (stack.length) ctm = stack.pop(); }
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push([ctm, fillWhite, strokeWhite]); if (args && args[0]) ctm = mul(ctm, args[0]); }
+    else if (fn === OPS.paintFormXObjectEnd) { if (stack.length) [ctm, fillWhite, strokeWhite] = stack.pop(); }
     else if (fn === OPS.constructPath) {
       const paint = args[0];
       if (!paintOps.has(paint)) {                    // endPath: a clip, not a drawing (but remember it for a shading)
@@ -113,6 +118,8 @@ export async function extractPage(page, lib, fontNames) {
         }
         continue;
       }
+      const isStroke = strokeOps.has(paint), isFill = paint !== OPS.stroke && paint !== OPS.closeStroke;
+      if ((!isStroke || strokeWhite) && (!isFill || fillWhite)) continue;   // painted only in white
       const data = args[1] && args[1][0], mm = args[2];
       if (!data || !mm) continue;
       const straight = ctm[1] === 0 && ctm[2] === 0;

@@ -21,6 +21,8 @@
  * The functions take the store as an argument ({get, set, keys}: idbGet, idbSet,
  * idbKeys), so the same code runs in Node against a Map in tools/check.mjs.
  */
+import { textLooksGarbage } from './decode.js';
+import { PARSER_VERSION } from './records.js';
 import { worldToQ } from './toq.js';
 
 export const WORLD = 'world:';
@@ -38,19 +40,71 @@ export async function findSource(kv, sha256) {
 }
 
 /**
+ * Why a paper that is already in should be read again, or null when it is fine.
+ * Pure: takes the stored source and the stored records of that source.
+ * @param {Object} src  the stored source record
+ * @param {Object[]} recs  every stored record whose origin is that source
+ * @param {number} [version]
+ * @returns {string|null}
+ */
+export function rereadReason(src, recs, version = PARSER_VERSION) {
+  if (!src) return null;
+  const qs = recs.filter((r) => r.kind === 'question');
+  if ((src.props.parser || 0) < version) return 'older reader';
+  if (!qs.length) return 'no questions';
+  const text = qs.map((q) => [q.props.text, ...Object.values(q.props.options || {})].join(' ')).join('\n');
+  if (textLooksGarbage(text)) return 'unreadable text';
+  return null;
+}
+
+/**
+ * Stored records of a source that a new run no longer produces (not the source).
+ * @param {Object[]} oldRecs  stored records of the source
+ * @param {Object[]} newRecords  records of the new run
+ * @returns {string[]} ids to tombstone
+ */
+export function staleIds(oldRecs, newRecords) {
+  const keep = new Set(newRecords.map((r) => r.id));
+  return oldRecs.filter((r) => r.kind !== 'source' && !keep.has(r.id)).map((r) => r.id);
+}
+
+/** What a removed record becomes. core/sync.js has no delete path for kv rows (a null value is dropped, a `deleted` row is ignored on pull), so a removed record is overwritten with this ordinary value, which syncs like any other; loadWorld skips it (no id, no kind). */
+export const TOMBSTONE = { gone: true };
+
+/** The stored records of one source. */
+export async function recordsOfSource(kv, sourceId) {
+  const all = await loadWorld(kv);
+  return [...all.values()].filter((r) => r.origin && r.origin.source === sourceId);
+}
+
+/**
+ * Replace a paper that is already stored: same ids are overwritten (so boards
+ * keyed by question id stay), records the new run does not produce are
+ * tombstoned, the source goes in last.
+ * @returns {Promise<{written:number, removed:number}>}
+ */
+export async function replacePaper(kv, paper, oldRecs) {
+  const gone = staleIds(oldRecs, paper.records);
+  for (const id of gone) await kv.set(WORLD + id, TOMBSTONE);
+  const { written } = await savePaper(kv, paper, null, true);
+  return { written, removed: gone.length };
+}
+
+/**
  * Write a paper. Skips records that are already stored (same id: same content,
- * ids come from the file's hash). The source goes in last.
+ * ids come from the file's hash), unless `overwrite`. The source goes in last.
  * @param {{get:Function,set:Function}} kv
  * @param {{records:Object[], links:Object[], sourceId:string}} paper
  * @param {(done:number, total:number) => void} [onProgress]
+ * @param {boolean} [overwrite]
  * @returns {Promise<{written:number, skipped:number}>}
  */
-export async function savePaper(kv, paper, onProgress) {
+export async function savePaper(kv, paper, onProgress, overwrite = false) {
   const order = [...paper.records].sort((a, b) => rank[a.kind] - rank[b.kind]);
   let written = 0, skipped = 0, done = 0;
   for (const r of order) {
     const have = await kv.get(WORLD + r.id);
-    const complete = have && (r.kind !== 'figure' || (have.props && have.props.image));
+    const complete = !overwrite && have && (r.kind !== 'figure' || (have.props && have.props.image));
     if (complete) skipped++; else { await kv.set(WORLD + r.id, r); written++; }
     if (r.kind === 'source') break;
     if (onProgress) onProgress(++done, order.length);

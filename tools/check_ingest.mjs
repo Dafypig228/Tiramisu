@@ -6,11 +6,12 @@
  * model (src/world/ingest/pdf.js). No sentence here comes from any real paper.
  */
 import { parsePaper, ctType, buildLines, findTables, parseAnswerKey, bodyFontSize } from '../src/world/ingest/pdf.js';
-import { buildPaper, paperLabel, paperShort, summaryLine } from '../src/world/ingest/records.js';
+import { PARSER_VERSION, buildPaper, paperLabel, paperShort, summaryLine } from '../src/world/ingest/records.js';
 import { worldToQ, tableHtml, textHtml } from '../src/world/ingest/toq.js';
 import { paperYear, paperShortOf, parseSearch, nuetMatch, paperChips, groupByPaper, typeOf, qnOf, paperKeyOf } from '../src/world/ingest/picker.js';
+import { decodeFonts, dropRunning, shiftText, wordHits } from '../src/world/ingest/decode.js';
 import { examOf } from '../src/world/exam.js';
-import { savePaper, loadWorldQuestions, findSource, WORLD } from '../src/world/ingest/store.js';
+import { savePaper, loadWorldQuestions, findSource, WORLD, rereadReason, staleIds, replacePaper, recordsOfSource, loadWorld } from '../src/world/ingest/store.js';
 
 /** One text run. y is the baseline from the top of the page. */
 const T = (s, x0, y1, o = {}) => {
@@ -207,4 +208,69 @@ export async function runIngestChecks(expect) {
   const blocks = groupByPaper(pbank.map((_, i) => i), pbank);
   expect('picker: the grid has one block per paper, in paper order', blocks.length === 3 && blocks[0].items.join() === '0,1,2,3,4,5' && blocks[1].items.join() === '6,7,8,9,10,11');
   expect('picker: a question with missing fields does not crash the rules', nuetMatch({}, F({ type: 'CT', search: parseSearch('cube') })) === false && nuetMatch({}, F({})) === true);
+  // fonts that return glyph ids: decoded when they need it, never when they do not, refused when they cannot be
+  const glyphs = (text) => [...text].map((ch) => (ch === ' ' ? '\u0003' : ch === '\u00a9' ? '\u008b' : String.fromCharCode(ch.charCodeAt(0) - 29))).join('');
+  const prose = 'The people said that this is one of the first and most common things which we can use for the other time. ' +
+    'If there are some more of them and you would like to know what they have done about it then there is a way to do so.';
+  const run = (font, s, y, o = {}) => ({ ...T(s, 80, y, { w: s.length * 5 }), font, fname: o.fname || 'AAAAAA+Arial', comp: o.comp ?? true });
+  expect('decode: +29 turns glyph ids into text, glyph 3 into a space', shiftText(glyphs('This week a chef'), 29).text === 'This week a chef');
+  const pg = (items) => [{ n: 1, w: 595, h: 842, items, lines: [], shapes: [] }];
+  const dd = decodeFonts(pg([run('f1', glyphs(prose), 100), run('f1', glyphs(prose), 120)]));
+  expect('decode: a font that returns glyph ids is found and decoded with offset 29', dd.decoded.length === 1 && dd.decoded[0].offset === 29 && dd.pages[0].items[0].s === prose && !dd.refused);
+  const plain = decodeFonts(pg([run('f2', prose, 100, { comp: false }), run('f2', prose, 120, { comp: false })]));
+  expect('decode: text that already reads fine is never decoded', plain.decoded.length === 0 && plain.pages[0].items[0].s === prose && !plain.refused);
+  const plainCid = decodeFonts(pg([run('f3', prose, 100), run('f3', prose, 120), run('f4', '12 15 20 31 4.5 7', 140)]));
+  expect('decode: a composite font with normal text, and a font of digits, are left alone', plainCid.decoded.length === 0 && plainCid.pages[0].items[2].s === '12 15 20 31 4.5 7');
+  const junk = Array.from({ length: 12 }, (_, i) => '\u0005\u0003\u0004\u0003\u0006\u0003\u0007\u0003xyzzy\u0003q\u0005\u0003\u0003\u0009'.slice(0, 20 + i));
+  const bad = decodeFonts(pg([run('f5', prose, 100, { comp: false }), ...junk.map((j, i) => run('f6', j, 120 + i * 10))]));
+  expect('decode: garbage that no offset turns into English is refused, with a reason', !!bad.refused && /couldn.t be decoded/.test(bad.refused) && bad.garbage.length === 1);
+  const small = decodeFonts(pg([run('f1', glyphs(prose), 100), run('f1', glyphs(prose), 120), run('fb', glyphs('A'), 140), run('fb', glyphs('B 12'), 160)]));
+  expect('decode: a font with too little text (the A-E letters) takes the document offset', small.decoded.length === 2 && small.pages[0].items[2].s === 'A' && small.pages[0].items[3].s === 'B 12');
+  expect('decode: an apostrophe, parentheses and a plural apostrophe come back from the plain spaces pdf.js leaves', shiftText(glyphs('it') + ' ' + glyphs('s ok') + glyphs(' ') + ' ' + glyphs('x') + glyphs('') + ' ' + glyphs(' end'), 29).text === "it's ok (x) end");
+  expect('decode: an equals sign between two spaces', shiftText(glyphs('a ') + ' ' + glyphs(' b'), 29).text === 'a = b');
+  expect('decode: word scoring tells English from noise', wordHits(prose) > 0.5 && wordHits('7KLV ZHHN D FRQWURYHUVLDO FKHI LV XUJLQJ KLV LV ZKDW') < 0.1);
+  const foot = (n) => ({ n, w: 595, h: 842, items: [T(`Running title Page ${n} / 32`, 200, 820), T('7', 46, 60, { bold: true }), T(`body line number ${n} here`, 80, 300)], lines: [], shapes: [] });
+  const dr = dropRunning([1, 2, 3, 4, 5, 6, 7].map(foot));
+  expect('decode: a running footer (digits ignored) is dropped from every page, body text and a left-margin number stay', dr.dropped === 7 && dr.pages.every((p) => !p.items.some((i) => /Running/.test(i.s)) && p.items.some((i) => i.s === '7') && p.items.length === 2));
+  expect('decode: a few pages are never taken for having a running footer', dropRunning([1, 2, 3].map(foot)).dropped === 0);
+  // the whole parse on a paper whose every font returns glyph ids
+  const garbled = fixture().map((p) => ({ ...p, items: p.items.map((i) => ({ ...i, s: glyphs(i.s), font: i.bold ? 'gB' : 'gR', fname: (i.bold ? 'ZZZZ+Arial-BoldMT' : 'ZZZZ+ArialMT'), comp: true })) }));
+  const gp = parsePaper(garbled);
+  expect('decode: a paper in glyph ids parses like the plain one (questions, answers, options)', !gp.refused && gp.questions.map((x) => x.n).join() === '1,2,3,4' && gp.questions[0].options.D === 'Traffic fell by half.' && gp.questions[0].answer === 'E' && gp.decoded.length >= 1);
+  const refusedPaper = parsePaper(pg([run('f5', prose, 100, { comp: false }), ...junk.map((j, i) => run('f6', j, 120 + i * 10))]));
+  expect('decode: a paper that cannot be decoded is refused whole: no questions, a reason', refusedPaper.questions.length === 0 && /couldn.t be decoded/.test(refusedPaper.refused));
+  const plainFont = a.records[0].props;
+  expect('decode: the source record keeps which fonts were decoded and by what offset', Array.isArray(plainFont.decoded) && buildPaper(gp, { sha256: 'cd'.repeat(32), name: 'g.pdf', pages: 3 }).records[0].props.decoded.every((d) => d.offset === 29));
+  expect('decode: a clear decode is not borderline; a weak one is flagged on the questions it touched', dd.borderline === false && gp.borderline === (gp.decoded.some((d) => d.borderline)) && gp.questions.every((x) => x.flags.some((f) => /borderline/.test(f)) === gp.borderline));
+  // a paper that is already in, read by an older reader, is read again and replaced
+  const srcRec = a.records[0], mine = a.records.filter((r) => r.origin && r.origin.source === srcRec.id);
+  expect('reread: the source records which reader made it', srcRec.props.parser === PARSER_VERSION);
+  expect('reread: same reader, fine content: left alone', rereadReason(srcRec, mine) === null);
+  const withParser = (v) => ({ ...srcRec, props: { ...srcRec.props, parser: v } });
+  const noParser = { ...srcRec, props: { ...srcRec.props } }; delete noParser.props.parser;
+  expect('reread: an older reader: read again', rereadReason(withParser(PARSER_VERSION - 1), mine) === 'older reader');
+  expect('reread: no reader version stored: read again', rereadReason(noParser, mine) === 'older reader');
+  expect('reread: no questions: read again', rereadReason(srcRec, mine.filter((r) => r.kind !== 'question')) === 'no questions');
+  const scrambled = mine.map((r) => (r.kind === 'question' ? { ...r, props: { ...r.props, text: glyphs(prose).replace(/\u0003/g, ''), options: { A: glyphs(prose).replace(/\u0003/g, '') } } } : r));
+  expect('reread: text the decode check calls garbage: read again', rereadReason(srcRec, scrambled) === 'unreadable text');
+  expect('reread: nothing stored: nothing to decide', rereadReason(null, []) === null);
+  const keepIds = a.records.filter((r) => r.kind === 'question').slice(0, 2).map((r) => r.id);
+  const smaller = a.records.filter((r) => r.kind === 'source' || keepIds.includes(r.id));
+  const gone = staleIds(mine, smaller);
+  expect('reread: records the new run no longer produces are listed, the source never', gone.length === mine.filter((r) => r.kind !== 'source').length - keepIds.length && !gone.includes(srcRec.id) && keepIds.every((i) => !gone.includes(i)));
+  // end to end against the store: an old paper (old reader, extra stale record) is replaced
+  const mem2 = new Map();
+  const kv2 = { get: async (k) => (mem2.has(k) ? JSON.parse(JSON.stringify(mem2.get(k))) : null), set: async (k, v) => { mem2.set(k, JSON.parse(JSON.stringify(v))); }, keys: async () => [...mem2.keys()] };
+  const oldPaper = { ...a, records: a.records.map((r) => (r.kind === 'source' ? { ...r, props: { ...r.props, parser: 1 } } : r.kind === 'question' ? { ...r, props: { ...r.props, text: 'old' } } : r)) };
+  oldPaper.records.push({ id: `q:${sha.slice(0, 12)}-99`, kind: 'question', v: 1, origin: { source: srcRec.id }, props: { n: 99, text: 'stale', options: {} } });
+  await savePaper(kv2, oldPaper);
+  const stored = await findSource(kv2, sha), olds = await recordsOfSource(kv2, stored.id);
+  expect('reread: the old paper is found by its source and decided on', rereadReason(stored, olds) === 'older reader' && olds.some((r) => r.props.n === 99));
+  const rp = await replacePaper(kv2, a, olds);
+  const after = await loadWorld(kv2);
+  expect('reread: replace overwrites same ids, removes the stale one, writes the new version', rp.removed === 1 && !after.has(`q:${sha.slice(0, 12)}-99`) && after.get(`q:${sha.slice(0, 12)}-1`).props.text !== 'old' && after.get(srcRec.id).props.parser === PARSER_VERSION);
+  expect('reread: the removed record is an ordinary value the loader skips, not a delete', JSON.stringify(mem2.get(WORLD + `q:${sha.slice(0, 12)}-99`)) === '{"gone":true}');
+  const bank2 = []; await loadWorldQuestions(bank2, kv2);
+  expect('reread: after the replace the bank has the paper once, no stale question, nothing to re-read', bank2.length === a.records.filter((r) => r.kind === 'question').length && bank2.every((q) => !q.reread && q.qn !== 99));
+  expect('reread: a paper by an older reader marks its questions and its chip', worldToQ(recs.get(`q:${sha.slice(0, 12)}-1`), new Map([...recs, [srcRec.id, withParser(1)]])).reread === true && paperChips([{ ...bank2[0], reread: true }, bank2[1]], () => true).some((c) => c.reread));
 }

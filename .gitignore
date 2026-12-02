@@ -15,3 +15,6 @@ tools/bench/*.json
 
 # local agent / editor config, not part of the site
 .claude/
+
+# Python bytecode from local tools
+tools/__pycache__/

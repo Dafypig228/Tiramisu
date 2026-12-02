@@ -52,11 +52,13 @@ for (const file of files) {
   const parsed = parsePaper(pages);
   const paper = buildPaper(parsed, { sha256: sha, name: path.basename(file), pages: doc.numPages });
   const t2 = Date.now();
+  if (parsed.refused) { console.log(`\n== ${path.basename(file)}: REFUSED: ${parsed.refused}`); bad++; continue; }
   const qs = parsed.questions;
   const count = (f) => qs.filter(f).length;
   const flagged = qs.filter((q) => q.flags.length);
   console.log(`\n== ${path.basename(file)}  (${doc.numPages} pages, extract ${t1 - t0} ms, parse ${t2 - t1} ms)`);
   console.log(`label: ${paper.summary.label}`);
+  if ((parsed.decoded || []).length) console.log('decoded fonts: ' + parsed.decoded.map((d) => `${d.font} +${d.offset}${d.score == null ? '' : ' score ' + d.score}${d.borderline ? ' BORDERLINE' : ''}`).join('; '));
   console.log(`questions found: ${qs.length} / ${parsed.expected}   missing: ${parsed.missing.join(',') || 'none'}`);
   console.log(`answers matched: ${count((q) => q.answer)} / ${parsed.expected}   key entries: ${Object.keys(parsed.answers).length}`);
   console.log(`CT ${count((q) => q.skill === 'CT')} / PS ${count((q) => q.skill === 'PS')}   CT with an argument split off: ${count((q) => q.skill === 'CT' && q.stimulus)}`);

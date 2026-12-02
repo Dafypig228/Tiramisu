@@ -50,6 +50,7 @@ export function textHtml(text, tables = []) {
 const P = '<p style="margin:0 0 .6em">';
 
 import { paperShortOf, paperYear } from './picker.js';
+import { PARSER_VERSION } from './records.js';
 
 /**
  * @param {Object} rec   a `question` record
@@ -97,6 +98,7 @@ export function worldToQ(rec, recs) {
     ctype: p.ctype || null,
     source: rec.origin.source,
     flags: p.flags || [],
+    reread: !!src && (src.props.parser || 0) < PARSER_VERSION,
     picOptions: !!(p.option_images && Object.keys(p.option_images).length),
   };
 }

@@ -3,7 +3,8 @@
  *
  * Drop = read = commit, one unit, nothing for him to do (ARCHITECTURE.md section 1,
  * situation 1; section 4, stages 1-6 for a PDF with a text layer):
- *   1. receive: sha256; a file that is already in says so and stops
+ *   1. receive: sha256; a file that is already in says so and stops, unless it was read by an older
+ *      reader (or has no questions, or unreadable text): then it is read again and replaced
  *   2. extract + structure: world/ingest/extract.js and pdf.js (plain code, no AI)
  *   3. crops: figures and picture options are rendered from the page at 2x
  *   4. commit: world/ingest/store.js writes the records, the source record last
@@ -17,8 +18,9 @@
  */
 import { extractPages } from '../../world/ingest/extract.js';
 import { parsePaper } from '../../world/ingest/pdf.js';
+import { paperShortOf } from '../../world/ingest/picker.js';
 import { buildPaper, summaryLine } from '../../world/ingest/records.js';
-import { findSource, savePaper } from '../../world/ingest/store.js';
+import { findSource, recordsOfSource, replacePaper, rereadReason, savePaper } from '../../world/ingest/store.js';
 
 let libP = null;
 /** The vendored pdf.js, loaded once, when the first PDF arrives. */
@@ -93,7 +95,11 @@ export async function ingestPdf(file, kv, opts = {}) {
   const buf = await file.arrayBuffer();
   const sha = await sha256Hex(buf);
   const have = await findSource(kv, sha);
-  if (have) return { already: true, label: have.props.label, line: `${have.props.label} is already here (${(have.props.questions || []).length} questions).` };
+  let old = null;
+  if (have) {
+    old = await recordsOfSource(kv, have.id);
+    if (!rereadReason(have, old)) return { already: true, label: have.props.label, line: `${have.props.label} is already here (${(have.props.questions || []).length} questions).` };
+  }
 
   say('Reading the PDF');
   const lib = await loadPdfjs();
@@ -101,14 +107,15 @@ export async function ingestPdf(file, kv, opts = {}) {
   try {
     const pages = await extractPages(doc, lib, { onPage: (n, t) => say(`Reading page ${n} of ${t}`) });
     const parsed = parsePaper(pages);
+    if (parsed.refused) return { error: `${paperShortOf({ name: file.name })}: ${parsed.refused} \u2014 nothing added` };
     if (!parsed.questions.length) return { error: `${file.name}: no questions found. A scan or a photo of a page has no text to read; add it as photos instead.` };
     const paper = buildPaper(parsed, { sha256: sha, name: file.name, pages: doc.numPages });
     say('Cutting out figures');
     const failed = await renderCrops(doc, paper, say);
     if (failed) paper.summary.flagList.push({ n: null, text: `${failed} figure image${failed > 1 ? 's' : ''} could not be cut out; those questions show without it` });
     say('Saving');
-    await savePaper(kv, paper);
-    return { label: paper.summary.label, line: summaryLine(paper.summary), flags: paper.summary.flagList, summary: paper.summary, problems: paper.problems };
+    if (old) await replacePaper(kv, paper, old); else await savePaper(kv, paper);
+    return { reread: !!old, label: paper.summary.label, line: (old ? 'Re-read with the newer reader: ' : '') + summaryLine(paper.summary), flags: paper.summary.flagList, summary: paper.summary, problems: paper.problems };
   } finally {
     try { doc.destroy(); } catch { /* already gone */ }
   }

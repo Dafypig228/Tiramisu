@@ -130,7 +130,8 @@ export function paperChips(questions, pred) {
   const m = new Map();
   for (const q of questions) {
     const k = paperKeyOf(q);
-    if (!m.has(k)) m.set(k, { key: k, label: paperNameOf(q), n: 0 });
+    if (!m.has(k)) m.set(k, { key: k, label: paperNameOf(q), n: 0, reread: false });
+    if (q.reread) m.get(k).reread = true;
     if (pred(q)) m.get(k).n++;
   }
   return [...m.values()];

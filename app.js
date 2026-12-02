@@ -3847,7 +3847,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     const chips = paperChips(EQ, withoutPaper), tot = chips.reduce((a, c) => a + c.n, 0);
     const tm = $('qpTopics');
     tm.innerHTML = [`<button data-v="ALL" class="${filterPapers.size ? '' : 'on'}">All <small>${tot}</small></button>`,
-      ...chips.map(c => `<button data-v="${escHtml(c.key)}" class="${filterPapers.has(c.key) ? 'on' : ''}">${escHtml(c.label)} <small>${c.n}</small></button>`)].join('');
+      ...chips.map(c => `<button data-v="${escHtml(c.key)}" class="${filterPapers.has(c.key) ? 'on' : ''}"${c.reread ? ' title="Drop this file again to re-read it"' : ''}>${escHtml(c.label)} <small>${c.n}</small></button>`)].join('');
     tm.querySelectorAll('button').forEach(b => b.onclick = () => {
       if (b.dataset.v === 'ALL') filterPapers = new Set();
       else { const n = new Set(filterPapers); if (n.has(b.dataset.v)) n.delete(b.dataset.v); else n.add(b.dataset.v); filterPapers = n; }
