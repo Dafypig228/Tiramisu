@@ -22,6 +22,7 @@
  * index.html.
  */
 
+import { examOf } from '../world/exam.js';
 const LX = 72;                                   // left edge of the words
 const TIERS = { 1: { fs: 52, h: 70, gap: 4 }, 2: { fs: 34, h: 50, gap: 2 }, 3: { fs: 22, h: 40, gap: 0 } };
 const MAX_TILT = 12;
@@ -80,7 +81,7 @@ export function createPause(deps) {
   let S = null;                                  // the live instance while open
   let installed = false;
 
-  const isNuet = (q) => !!(q && q.photo);
+  const isNuet = (q) => examOf(q) === 'nuet';   // ingested NUET papers are text, not photos
   const kindOf = (q) => (isNuet(q) ? 'nuet' : 'sat');
 
   /** Everything the cards show, read fresh each time P2 opens. */
@@ -382,7 +383,7 @@ export function createPause(deps) {
         const q = d.q;
         kick.textContent = [plain(q.topic), plain(numOf(q))].filter(Boolean).join(' · ');
         note.textContent = d.count + ' questions';
-        if (w.id === 'nuet') {
+        if (w.id === 'nuet' && q.photo) {
           const ph = h('div', 'pz-cphoto'); ph.innerHTML = q.diagramHtml || ''; mid.append(ph);
         } else {
           const ln = h('div', 'pz-cline'); ln.innerHTML = q.prompt || ''; mid.append(ln);
