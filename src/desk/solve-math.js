@@ -95,10 +95,16 @@ export function gridMatches(val, answer) {
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+/** Time on the question: from the start to the end (or now), minus the time it was paused. */
+export function elapsedMs(S, now = Date.now()) {
+  return Math.max(0, (S.tEnd || S.pausedAt || now) - S.t0 - (S.pausedMs || 0));
+}
 const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const ICON = {
   x: 'M6 6l12 12M18 6L6 18',
   back: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+  pause: 'M9 5.5v13M15 5.5v13',
+  play: 'M8 5.5v13l10.5-6.5z',
   eyeOn: 'M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6zM14.5 12a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0',
   eyeOff: 'M3 3l18 18M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-2.7 3.3M6.4 6.4C4.2 7.9 3 12 3 12s4 6 9 6a8.7 8.7 0 0 0 4.2-1.1',
 };
@@ -193,9 +199,12 @@ export function createSolveMath(deps) {
     grip.addEventListener('dblclick', () => {
       try { deps.storage.removeItem(POS_KEY); } catch { /* ok */ }
       const r0 = worldRect(), x0 = r0.x, y0 = r0.y;
+      const g = deps.grabInk && deps.grabInk(r0); // opens the undo step while the card is still where it was
       pos = null; root.classList.add('s1-glide'); place(); setTimeout(() => root.classList.remove('s1-glide'), 340);
-      const g = deps.grabInk && deps.grabInk(r0); // the ink on the card goes back with it
-      if (g) { g.move((parseFloat(root.style.left) || 0) - x0, (parseFloat(root.style.top) || 0) - y0); g.end(); }
+      if (g) { // the ink on the card goes back with it
+        g.move((parseFloat(root.style.left) || 0) - x0, (parseFloat(root.style.top) || 0) - y0);
+        g.end();
+      }
     });
     root.querySelectorAll('[data-fs]').forEach((b) => b.addEventListener('click', () => setFs(fs + Number(b.dataset.fs))));
     root.querySelector('.s1Star').addEventListener('click', () => { deps.toggleStar(); paintStar(); });
@@ -347,7 +356,7 @@ export function createSolveMath(deps) {
     clearTimeout(S.sendT);
     if (!S.first) S.first = val;
     if (gridMatches(val, Q.answer)) {
-      S.status = 'right'; S.val = val; S.wrongNow = false; S.fx = { grid: true, kind: 'Right' }; S.tEnd = Date.now();
+      S.status = 'right'; S.val = val; S.wrongNow = false; S.fx = { grid: true, kind: 'Right' }; endClock();
       deps.setAnswer({ val, result: 'correct' });
       deps.recordAnswer(Q, true, val);
     } else {
@@ -430,7 +439,7 @@ export function createSolveMath(deps) {
     if (!Q.answer) { deps.toast('No answer key saved for this one'); return; }
     if (!S.first) S.first = pick;
     if (pick === Q.answer) {
-      S.status = 'right'; S.fx = { l: pick, kind: 'Right' }; S.tEnd = Date.now();
+      S.status = 'right'; S.fx = { l: pick, kind: 'Right' }; endClock();
       deps.setAnswer({ pick, result: 'correct' });
       deps.recordAnswer(Q, true, pick);
     } else {
@@ -442,7 +451,7 @@ export function createSolveMath(deps) {
   }
   function showAnswer() {
     if (!S || S.status) return;
-    S.status = 'shown'; S.pick = null; S.tEnd = Date.now();
+    S.status = 'shown'; S.pick = null; endClock();
     deps.setAnswer({ pick: null, result: null });
     renderOpts(); renderFoot(); paintClock();
   }
@@ -505,12 +514,27 @@ export function createSolveMath(deps) {
   }
 
   // ---------- the clock ----------
+  /** Check or Show answer stops the clock; a pause that is still on counts as over. */
+  function endClock() {
+    const now = Date.now();
+    if (S.pausedAt) { S.pausedMs += now - S.pausedAt; S.pausedAt = 0; }
+    S.tEnd = now;
+  }
+  function togglePause() {
+    if (!S || S.tEnd) return;
+    const now = Date.now();
+    if (S.pausedAt) { S.pausedMs += now - S.pausedAt; S.pausedAt = 0; } else S.pausedAt = now;
+    paintClock();
+  }
   function paintClock() {
     if (!S) { clockEl.style.display = 'none'; return; }
     clockEl.style.display = '';
-    const t = fmt((S.tEnd || Date.now()) - S.t0);
-    clockEl.innerHTML = `<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M12 9v4l2 2M10 2h4"/></svg><span class="s1ClockT">${timerHidden ? '' : t}</span><button type="button" class="s1EyeB" title="${timerHidden ? 'Show the clock' : 'Hide the clock'}" aria-label="${timerHidden ? 'Show the clock' : 'Hide the clock'}">${svg(timerHidden ? ICON.eyeOff : ICON.eyeOn, 17, 2.2)}</button>`;
-    clockEl.querySelector('.s1EyeB').onclick = () => { timerHidden = !timerHidden; try { deps.storage.setItem('tira.s1ClockHidden', timerHidden ? '1' : '0'); } catch { /* ok */ } paintClock(); };
+    const t = fmt(elapsedMs(S)), paused = !!S.pausedAt, over = !!S.tEnd;
+    clockEl.classList.toggle('paused', paused);
+    clockEl.innerHTML = `${paused ? svg(ICON.pause, 17, 2.6) : '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M12 9v4l2 2M10 2h4"/></svg>'}<span class="s1ClockT" ${over ? '' : 'title="' + (paused ? 'Resume' : 'Pause') + '" style="cursor:pointer"'}>${timerHidden ? '' : t}</span>${over ? '' : `<button type="button" class="s1EyeB s1PauseB" title="${paused ? 'Resume the clock' : 'Pause the clock'}" aria-label="${paused ? 'Resume the clock' : 'Pause the clock'}">${svg(paused ? ICON.play : ICON.pause, 17, 2.4)}</button>`}<button type="button" class="s1EyeB" title="${timerHidden ? 'Show the clock' : 'Hide the clock'}" aria-label="${timerHidden ? 'Show the clock' : 'Hide the clock'}">${svg(timerHidden ? ICON.eyeOff : ICON.eyeOn, 17, 2.2)}</button>`;
+    const pb = clockEl.querySelector('.s1PauseB'); if (pb) pb.onclick = togglePause;
+    const ct = clockEl.querySelector('.s1ClockT'); if (ct && !over) ct.onclick = togglePause;
+    clockEl.querySelector('.s1EyeB:not(.s1PauseB)').onclick = () => { timerHidden = !timerHidden; try { deps.storage.setItem('tira.s1ClockHidden', timerHidden ? '1' : '0'); } catch { /* ok */ } paintClock(); };
   }
 
   // ---------- keeping in step with the board ----------
@@ -532,17 +556,25 @@ export function createSolveMath(deps) {
   window.addEventListener('keyup', soon);
 
   return {
+    /** Where he left the card ({x, y}) or null for "where it starts": the extra state of an undo step. */
+    getPos: () => (pos ? { x: pos.x, y: pos.y } : null),
+    /** Put the card somewhere (undo / redo) and remember it like a drag does. */
+    setPos(v) {
+      pos = v && Number.isFinite(v.x) && Number.isFinite(v.y) ? { x: v.x, y: v.y } : null;
+      try { if (pos) deps.storage.setItem(POS_KEY, JSON.stringify(pos)); else deps.storage.removeItem(POS_KEY); } catch { /* ok */ }
+      root.classList.add('s1-glide'); place(); setTimeout(() => root.classList.remove('s1-glide'), 340);
+    },
     /** Is the S1 card the one on screen? */
     active: () => !!S,
     /** Open a question on this page. Call after its board is loaded. */
     show(question) {
       clearInterval(tick); holdStop();
       S = { q: question, grid: isGridIn(question), val: '', wrongNow: false, forceStack: false, peer: null, sendT: 0, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
-        xCrossed: new Set(), crossedAt: new Map(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0 };
+        xCrossed: new Set(), crossedAt: new Map(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0, pausedAt: 0, pausedMs: 0 };
       root.style.display = '';
       document.body.classList.add('s1-on');
       renderShell(); refresh(); paintClock();
-      tick = setInterval(() => { if (S && !S.tEnd) { const t = clockEl.querySelector('.s1ClockT'); if (t && !timerHidden) t.textContent = fmt(Date.now() - S.t0); } }, 1000);
+      tick = setInterval(() => { if (S && !S.tEnd && !S.pausedAt) { const t = clockEl.querySelector('.s1ClockT'); if (t && !timerHidden) t.textContent = fmt(elapsedMs(S)); } }, 1000);
     },
     /** Back to the ordinary question card. */
     hide() {

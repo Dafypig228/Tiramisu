@@ -243,6 +243,29 @@ board.undo();
 expect('the stack is still there for the question it belongs to', board.objects[0].v === 1);
 board.setObjects([]);
 
+// the card's place rides on the same undo step as the ink it carried (S1)
+let cardAt = { x: 0, y: 0 };
+board.bindUndoExtra({ get: () => cardAt, set: (v) => { cardAt = v; } });
+openQ = 'q4';
+board.setObjects([{ id: 'ink', v: 1 }]);
+board.pushUndo(); board.holdUndo(true);            // a drag begins
+cardAt = { x: 50, y: 20 }; board.objects[0].v = 2;
+board.holdUndo(false); board.closeUndo();
+board.undo();
+expect('undoing a card drag puts the card and its ink back together', cardAt.x === 0 && board.objects[0].v === 1);
+board.redo();
+expect('redo moves both again', cardAt.x === 50 && board.objects[0].v === 2);
+board.pushUndo(); board.holdUndo(true);            // a drag with nothing on the card
+cardAt = { x: 90, y: 90 };
+board.holdUndo(false); board.closeUndo();
+board.undo();
+expect('a card drag with no ink on it is an undo step too', cardAt.x === 50 && board.objects[0].v === 2);
+board.pushUndo(); board.objects[0].v = 7; board.closeUndo();
+board.undo();
+expect('a step that did not move the card leaves the card where it is', cardAt.x === 50 && board.objects[0].v === 2);
+board.bindUndoExtra(null);
+board.setObjects([]);
+
 // the camera: three numbers, and everyone else hears about it
 const camera = await import(pathToFileURL(join(root, 'src/desk/camera.js')).href);
 let moves = 0;
@@ -369,6 +392,10 @@ expect('a diagonal strike crosses it', c(marks.classify(line(180, 60, 300, 100),
 expect('a tiny stroke is not a strike', marks.classify(line(210, 135, 225, 136, 8), stackRows) === null);
 expect('a strike that mostly lies outside the option crosses nothing', marks.classify(line(200, 40, 200, 200), stackRows) === null);
 expect('a strike keeps its minimum in board units (zoomed out: 28px is more board)', marks.classify(line(210, 135, 250, 136, 8), stackRows, { minLen: 60 }) === null);
+expect('paused time does not count toward the question',
+  solveMod.elapsedMs({ t0: 1000, tEnd: 0, pausedAt: 0, pausedMs: 0 }, 11000) === 10000
+  && solveMod.elapsedMs({ t0: 1000, tEnd: 0, pausedAt: 5000, pausedMs: 0 }, 99000) === 4000
+  && solveMod.elapsedMs({ t0: 1000, tEnd: 21000, pausedAt: 0, pausedMs: 8000 }, 99000) === 12000);
 expect('LaTeX options are measured by what they show (3/4, 6√2, 22% fit a row)',
   solveMod.visibleLength('$\\frac{3}{4}$') === 3 && solveMod.visibleLength('$6\\sqrt{2}$') === 3 && solveMod.visibleLength('$22\\%$') === 3
   && !solveMod.optionsStacked(['$\\frac{3}{4}$', '$6\\sqrt{2}$', '$22\\%$', '$\\$20.50$']));

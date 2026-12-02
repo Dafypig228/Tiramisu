@@ -1,7 +1,7 @@
 import { $, clientId, escHtml, initial, initIdentity, peerId, renderMath, setClientId, toast, toastAction } from './src/core/helpers.js';
 import { DEFAULT_SETTINGS, initSettings, onSettingsSaved, resetSettings, saveSettings, settings } from './src/core/settings.js';
 import {
-  bindExtras, bindUndo, closeUndo, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
+  bindExtras, bindUndo, bindUndoExtra, closeUndo, holdUndo, dropUndo, keepObjects, loadWorkspace, noteRemote, objects,
   open as openBoard, pushUndo, redo, saveWorkspace, setObjects, storageKeys, undo,
 } from './src/desk/board.js';
 import { getBounds, hitTest } from './src/desk/canvas.js';
@@ -4403,20 +4403,21 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     copyFigure: (at) => copyQuestionFigure(at),
     // The ink written on the card goes where the card goes: the same move the selection uses, one undo step, saved and sent once at the end.
     grabInk: (r) => {
+      pushUndo(); holdUndo(true); // the step starts before the card moves, so it can take the card's place with it
       const items = objects.filter(o => { let b; try { b = getBounds(o); } catch { return false; } const cx = b.x + b.w / 2, cy = b.y + b.h / 2; return cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h; })
         .map(o => [o, JSON.parse(JSON.stringify(o))]);
-      let pushed = false, moved = false;
+      let moved = false;
       return {
         move(dx, dy) {
           if (!items.length || (!dx && !dy && !moved)) return;
-          if (!pushed) { pushUndo(); pushed = true; }
           moved = true; items.forEach(([o, s]) => moveObjFrom(o, s, dx, dy)); renderBoard();
         },
-        end() { if (!moved) return; closeUndo(); renderBoard(); saveWorkspace(); broadcastBoard(); },
+        end() { holdUndo(false); closeUndo(); if (moved) { renderBoard(); saveWorkspace(); broadcastBoard(); } },
       };
     },
     renderMath, toast,
   });
+  bindUndoExtra({ get: () => solve.getPos(), set: (v) => solve.setPos(v) }); // undo/redo put the card back with its ink
   /* END NUET */
 
   /* ==================== P2 PAUSE MENU ==================== */

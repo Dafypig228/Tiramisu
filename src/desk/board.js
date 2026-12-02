@@ -416,6 +416,22 @@ export function bindUndo({ isDrawing: drawing = null, afterChange: after = null 
   afterChange = after;
 }
 
+/**
+ * One piece of state outside the objects that rides along with an undo step
+ * (S1 uses it for where the card sits, so undoing a drag puts the card back
+ * together with the ink it carried). `get` returns something JSON-able; `set`
+ * puts a value back. A step only carries it if it changed during that step.
+ * @type {{ get: () => any, set: (v: any) => void }|null}
+ */
+let extraState = null;
+/** An open step is kept open (not closed on the next turn) while a gesture that is not a stroke goes on. */
+let held = false;
+
+/** @param {{ get: () => any, set: (v: any) => void }|null} api */
+export function bindUndoExtra(api) { extraState = api; }
+/** Keep the open step open across turns (a card drag) or let it close again. @param {boolean} on */
+export function holdUndo(on) { held = !!on; }
+
 /** The bucket these entries belong to: the thing being worked on, not the room. */
 function undoKey() {
   const s = surface();
@@ -439,7 +455,10 @@ export function closeUndo() {
       changes.push([id, e.before.has(id) ? e.before.get(id) : null]);
     }
   });
-  if (!changes.length) return;
+  const exNow = extraState ? JSON.stringify(extraState.get()) : undefined;
+  const exChanged = e.ex !== undefined && e.ex !== exNow;
+  if (!changes.length && !exChanged) return;
+  if (exChanged) changes.ex = { v: JSON.parse(e.ex) };
   const u = undoStacks[e.key] || (undoStacks[e.key] = []);
   u.push(changes);
   if (u.length > UNDO_DEPTH) u.shift();
@@ -449,10 +468,10 @@ export function closeUndo() {
 /** Start an entry: call it before changing anything. */
 export function pushUndo() {
   closeUndo();
-  const e = undoOpen = { key: undoKey(), before: objMap(), remote: new Set() };
+  const e = undoOpen = { key: undoKey(), before: objMap(), remote: new Set(), ex: extraState ? JSON.stringify(extraState.get()) : undefined };
   // An action that is one gesture (a stroke, a drag) keeps the entry open
   // until the gesture ends; anything else closes on the next turn of the loop.
-  setTimeout(() => { if (undoOpen === e && !(isDrawing && isDrawing())) closeUndo(); }, 0);
+  setTimeout(() => { if (undoOpen === e && !held && !(isDrawing && isDrawing())) closeUndo(); }, 0);
 }
 
 /** Throw the open entry away — the action it was for did not happen. */
@@ -468,6 +487,7 @@ export function noteRemote(id) {
 /** Apply a list of [id, json|null] and return the list that undoes it. */
 function applyChanges(changes) {
   const inv = [];
+  if (changes.ex && extraState) { inv.ex = { v: extraState.get() }; extraState.set(changes.ex.v); }
   changes.forEach(([id, json]) => {
     const i = objects.findIndex((o) => o.id === id);
     inv.push([id, i >= 0 ? JSON.stringify(objects[i]) : null]);
