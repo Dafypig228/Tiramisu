@@ -195,7 +195,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     try {
       const { data } = await sb.auth.getSession();
       const u = data && data.session && data.session.user;
-      return u ? { client: sb, uid: u.id, anonymous: !!u.is_anonymous } : null;
+      return u ? { client: sb, uid: u.id, anonymous: !!u.is_anonymous && !(u.identities || []).some(i => i && i.provider === 'google') } : null;
     } catch { return null; }
   }
 

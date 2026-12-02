@@ -76,9 +76,17 @@ export function createAccount(deps) {
     if (!c) return { connected: false, email: '', anonymous: true };
     try {
       const { data } = await c.auth.getSession();
-      const u = data && data.session && data.session.user;
+      let u = data && data.session && data.session.user;
       if (!u) return { connected: true, email: '', anonymous: true };
-      return { connected: true, email: u.email || '', anonymous: !!u.is_anonymous || !u.email };
+      // The stored session can still carry the pre-link user; ask the server.
+      try { const r = await c.auth.getUser(); if (r && r.data && r.data.user) u = r.data.user; } catch {}
+      // After linkIdentity the user can keep an empty top-level email: the
+      // Google address then lives on the identity or in user_metadata.
+      const ids = Array.isArray(u.identities) ? u.identities : [];
+      const g = ids.find((i) => i && i.provider === 'google');
+      const email = u.email || (g && g.identity_data && g.identity_data.email) || (u.user_metadata && u.user_metadata.email) || '';
+      const anonymous = u.is_anonymous === true && !g;
+      return { connected: true, email, anonymous };
     } catch { return { connected: true, email: '', anonymous: true }; }
   }
 
