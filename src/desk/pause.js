@@ -28,8 +28,20 @@ const MAX_TILT = 12;
 // The cream and biscuit edges of the slab are hand-wobbled in the design: x at y = 0, 20 … 800.
 const CREAM = [625.5, 622.5, 618.7, 615.6, 612.9, 609.1, 604.4, 600.5, 597.7, 594.3, 590.4, 587.3, 585.3, 582.6, 578.7, 575.2, 572.4, 568.8, 564.2, 560.0, 557.2, 554.3, 550.5, 547.2, 545.1, 542.7, 538.8, 534.9, 531.8, 528.5, 524.0, 519.7, 516.8, 514.2, 510.7, 507.2, 504.9, 502.6, 498.8, 494.6, 491.2];
 const BISCUIT = [645.2, 642.7, 638.3, 635.5, 633.7, 629.2, 622.6, 618.1, 616.0, 612.6, 607.8, 605.2, 605.1, 603.3, 598.7, 594.8, 592.7, 588.9, 582.4, 577.2, 575.1, 572.8, 568.4, 565.2, 564.9, 563.6, 559.1, 554.3, 551.6, 548.4, 542.3, 536.6, 534.4, 532.9, 529.2, 525.5, 524.5, 523.7, 519.4, 513.9, 510.5];
-const edgeX = (y) => 608 - 134 * y / 800;        // the slab's right edge in design space
+const EDGE0 = 698;                               // slab's right edge at the top (design 608, moved right by 90)
+const edgeX = (y) => EDGE0 - 134 * y / 800;      // the slab's right edge in design space
 const clamp1 = (v) => Math.max(-1, Math.min(1, v));
+
+// What the planned screens are meant to look like, from the design. Static; a picture of the plan.
+const FILE = (x, y, r, t, c, n) => `<div style="position:absolute;left:${x}px;top:${y}px;width:190px;height:210px;border:2px solid #2A1D16;border-radius:14px;background:#FFF9F0;box-shadow:0 3px 0 #2A1D16;transform:rotate(${r}deg);padding:16px;box-sizing:border-box"><span style="display:inline-block;padding:3px 10px;border:2px solid #2A1D16;border-radius:8px;background:${c};font:600 13px Fredoka,sans-serif">${t}</span><div style="margin-top:14px;font:600 19px Fredoka,sans-serif;line-height:1.2">${n}</div><div style="margin-top:12px;height:6px;width:80%;background:#EEDCC4;border-radius:3px"></div><div style="margin-top:8px;height:6px;width:60%;background:#EEDCC4;border-radius:3px"></div></div>`;
+const SHEET = 'position:absolute;border:2px solid #2A1D16;border-radius:14px;';
+const PREVIEWS = {
+  ent: `<div style="font:600 44px Fredoka,sans-serif">Абылай хан</div><div style="position:relative;margin-top:30px;height:120px"><div style="position:absolute;left:0;right:0;top:70px;height:3px;background:#2A1D16;border-radius:2px"></div><div style="position:absolute;left:0;top:80px;font:500 14px Fredoka,sans-serif;color:#8A6A52">1700</div><div style="position:absolute;right:0;top:80px;font:500 14px Fredoka,sans-serif;color:#8A6A52">1800</div><div class="pz-bar" style="position:absolute;left:11%;width:70%;top:34px;height:22px;border:2px solid #2A1D16;border-radius:8px;background:#F6E6D0;animation-delay:.25s"></div><div style="position:absolute;left:11%;top:6px;font:500 15px Fredoka,sans-serif">life 1711–1781</div><div class="pz-bar" style="position:absolute;left:71%;width:10%;top:58px;height:26px;border:2px solid #2A1D16;border-radius:8px;background:#EBC27A;animation-delay:.55s"></div><div style="position:absolute;left:60%;top:96px;font:600 15px Fredoka,sans-serif">reign 1771–1781</div></div>`,
+  drills: `<div style="display:flex;align-items:center;gap:14px;margin-top:30px;font:600 66px Fredoka,sans-serif"><span>√72 =</span><span style="min-width:40px;padding:0 12px;border-bottom:4px solid #2A1D16;color:#3D6BE0;font-weight:700;font-size:70px">6√2</span><span class="pz-caret"></span></div><div style="margin-top:26px;display:flex;gap:8px"><span style="width:34px;height:12px;border:2px solid #2A1D16;border-radius:6px;background:#A8C98E"></span><span style="width:34px;height:12px;border:2px solid #2A1D16;border-radius:6px;background:#EBC27A"></span><span style="width:34px;height:12px;border:2px solid #2A1D16;border-radius:6px;background:#FFF9F0"></span></div>`,
+  boards: `<div style="position:relative;height:240px"><div style="${SHEET}left:40px;top:30px;width:220px;height:150px;background:#F7EBDA;transform:rotate(-9deg);box-shadow:0 3px 0 #2A1D16"></div><div style="${SHEET}left:140px;top:16px;width:220px;height:150px;background:#FBF2E4;transform:rotate(-2deg);box-shadow:0 3px 0 #2A1D16"></div><div style="${SHEET}left:240px;top:26px;width:230px;height:160px;background-color:#FFF9F0;background-image:radial-gradient(#DFC5A8 1px,transparent 1.2px);background-size:12px 12px;transform:rotate(5deg);box-shadow:0 4px 0 #2A1D16;overflow:hidden"><svg aria-hidden="true" width="230" height="160" viewBox="0 0 230 160" fill="none" stroke="#3D6BE0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path class="pz-ink" pathLength="1" d="M30 130 L30 40 L130 130 Z M150 50 Q175 30 200 55 M150 95 L205 92"/></svg></div></div>`,
+  library: `<div style="position:relative;height:240px">${FILE(0, 20, -8, 'PDF', '#F2C9B6', 'TSA 2016')}${FILE(150, 6, -1, 'DOCX', '#F6E6D0', 'History, week 2')}${FILE(300, 18, 6, 'PPTX', '#EBC27A', 'Portraits')}</div>`,
+  me: `<div style="display:flex;gap:22px;margin-top:16px"><div style="flex:1;border:2px solid #2A1D16;border-radius:18px;background:#F6E6D0;padding:16px 20px;box-shadow:0 3px 0 #2A1D16"><div style="font:500 16px Fredoka,sans-serif;color:#6E5A4C">wrong → right</div><div style="font:600 88px Fredoka,sans-serif;line-height:1">9</div></div><div style="flex:1;border:2px solid #2A1D16;border-radius:18px;background:#FFF9F0;padding:16px 20px;box-shadow:0 3px 0 #2A1D16"><div style="font:500 16px Fredoka,sans-serif;color:#6E5A4C">right → wrong</div><div style="font:600 88px Fredoka,sans-serif;line-height:1">3</div></div></div><div style="margin-top:16px;font:500 15px Fredoka,sans-serif;color:#6E5A4C">every number opens down to its questions</div>`,
+};
 
 /** @param {string} tag @param {string} [cls] @param {Object} [props] @param {...(Node|string)} kids */
 function h(tag, cls, props, ...kids) {
@@ -50,7 +62,8 @@ const plain = (html) => { const d = document.createElement('div'); d.innerHTML =
  * @param {Object} deps
  * @param {() => Object[]} deps.questions        the live catalog array
  * @param {() => number}   deps.index            current question index
- * @param {HTMLCanvasElement} deps.boardCanvas   the ink canvas (read once on open, for the preview)
+ * @param {HTMLCanvasElement} deps.boardCanvas   the ink canvas (fallback for the preview)
+ * @param {(g:CanvasRenderingContext2D, width:number)=>void} deps.paintBoard  draws the board's objects into g, scaled to `width` px across
  * @param {(i:number)=>void|Promise} deps.goTo   show question i (existing switchQuestion + filter reset)
  * @param {()=>void} deps.openSettings           existing Settings
  * @param {()=>void} deps.openAddNuet            existing "Add NUET questions" flow
@@ -92,9 +105,9 @@ export function createPause(deps) {
     return [
       { id: 'nuet', name: 'NUET', tier: 1, fact: data.nuet.count ? data.nuet.count + ' questions' : 'none yet', glyph: 'N', big: 'N' },
       { id: 'sat', name: 'SAT', tier: 1, fact: data.sat.count + ' questions', glyph: 'S', big: 'S' },
-      todo('ent', '\u0415\u041d\u0422', 1, '\u0415'),
+      { ...todo('ent', '\u0415\u041d\u0422', 1, '\u0415'), big: '1771' },
       todo('drills', 'Drills', 1, '\u221a'),
-      todo('boards', 'Boards', 1, '\u25a4'),
+      { ...todo('boards', 'Boards', 1, '\u25a4'), big: '38' },
       todo('library', 'Library', 2, 'L'),
       todo('me', 'Me', 2, 'Me'),
       { id: 'settings', name: 'Settings', tier: 3, fact: '', glyph: '\u2699', big: '' },
@@ -123,16 +136,16 @@ export function createPause(deps) {
     // slab
     const bx = edgeX(H);
     const slab = h('div', 'pz-slab');
-    const pts = (arr) => { let s = ''; const n = Math.ceil(H / 20); for (let i = 0; i <= n; i++) { const y = Math.min(i * 20, H); const off = arr[i % arr.length] - edgeX((i % arr.length) * 20); s += `${i ? ' L' : 'M'}${(edgeX(y) + off).toFixed(1)},${y.toFixed(1)}`; } return s; };
+    const pts = (arr) => { let s = ''; const n = Math.ceil(H / 20); for (let i = 0; i <= n; i++) { const y = Math.min(i * 20, H); const off = arr[i % arr.length] - (608 - 134 * ((i % arr.length) * 20) / 800); s += `${i ? ' L' : 'M'}${(edgeX(y) + off).toFixed(1)},${y.toFixed(1)}`; } return s; };
     const bis = pts(BISCUIT), crm = pts(CREAM);
     slab.append(svgEl(`<svg width="700" height="${H}" viewBox="0 0 700 ${H}" style="position:absolute;left:0;top:0;overflow:visible" aria-hidden="true"><defs><linearGradient id="pzCocoa" x1="0" y1="0" x2=".3" y2="1"><stop offset="0" stop-color="#5A3824"/><stop offset=".6" stop-color="#4A2E1E"/><stop offset="1" stop-color="#3E2618"/></linearGradient></defs>`
       + `<path d="${bis} L${bx},${H} L0,${H} L0,0 Z" fill="#E9B977"/>`
       + `<path d="${crm} L${bx},${H} L0,${H} L0,0 Z" fill="#FFF4E0"/>`
-      + `<path d="M0,0 L608,0 L${bx.toFixed(1)},${H} L0,${H} Z" fill="url(#pzCocoa)"/>`
+      + `<path d="M0,0 L${EDGE0},0 L${bx.toFixed(1)},${H} L0,${H} Z" fill="url(#pzCocoa)"/>`
       + `<path d="${crm}" stroke="#2A1D16" stroke-width="3" fill="none"/>`
-      + `<path d="M608,0 L${bx.toFixed(1)},${H}" stroke="#2A1D16" stroke-width="3" fill="none"/>`
+      + `<path d="M${EDGE0},0 L${bx.toFixed(1)},${H}" stroke="#2A1D16" stroke-width="3" fill="none"/>`
       + `<path d="${bis}" stroke="#2A1D16" stroke-width="3.5" fill="none" stroke-linejoin="round"/></svg>`));
-    slab.append(h('div', 'pz-slabdots', { style: `clip-path:polygon(0 0,608px 0,${bx}px 100%,0 100%)` }));
+    slab.append(h('div', 'pz-slabdots', { style: `clip-path:polygon(0 0,${EDGE0}px 0,${bx}px 100%,0 100%)` }));
     slab.append(h('div', 'pz-paused', { style: `bottom:26px`, text: 'tiramisu · paused' }));
     stage.append(slab);
 
@@ -158,13 +171,18 @@ export function createPause(deps) {
     const clip = h('div', 'pz-clip', { style: `height:${Hb}px` });
     const snap = document.createElement('canvas');
     snap.className = 'pz-snap';
+    // Draw the board's objects with the site's own renderer (not a copy of the
+    // visible canvas), so the ink is there whatever the canvas is doing.
     try {
-      const bc = deps.boardCanvas;
-      if (bc && bc.width && bc.height) {
-        snap.width = Math.max(1, Math.round(bc.width / 2)); snap.height = Math.max(1, Math.round(bc.height / 2));
-        snap.getContext('2d').drawImage(bc, 0, 0, snap.width, snap.height);
-      }
-    } catch { /* a blank preview is fine */ }
+      const dpr = window.devicePixelRatio || 1;
+      snap.width = Math.max(1, Math.min(2400, Math.round(vw * dpr * 0.6)));
+      snap.height = Math.max(1, Math.round(snap.width * vh / vw));
+      const g = snap.getContext('2d');
+      if (deps.paintBoard) deps.paintBoard(g, snap.width);
+      else if (deps.boardCanvas && deps.boardCanvas.width) g.drawImage(deps.boardCanvas, 0, 0, snap.width, snap.height);
+    } catch {
+      try { const bc = deps.boardCanvas; if (bc && bc.width) snap.getContext('2d').drawImage(bc, 0, 0, snap.width, snap.height); } catch { /* blank preview */ }
+    }
     clip.append(snap, h('div', 'pz-dim'));
     bob.append(clip);
     const deco = h('div', 'pz-deco2 pz-deco');
@@ -199,7 +217,7 @@ export function createPause(deps) {
       if (w.tier !== prevTier) { y += 22; prevTier = w.tier; }
       const z = TIERS[w.tier], top = y; y += z.h + z.gap;
       const estW = w.name.length * z.fs * 0.62 + (w.fact ? w.fact.length * 8 + 14 : 0) + 40;
-      const wLong = Math.round(608 - 134 * (top + z.h / 2) / 800 - LX - 34);
+      const wLong = Math.round(edgeX(top + z.h / 2) - LX - 34);
       const bw = Math.max(estW, wLong);
       const btn = h('button', 'pz-btn', { type: 'button', style: `left:${LX}px;top:${top}px;height:${z.h}px;transition-delay:0s` });
       const inn = h('span', 'pz-wIn', { style: `animation-delay:${(k * 0.03).toFixed(2)}s` });
@@ -245,7 +263,7 @@ export function createPause(deps) {
       st.prev = st.last; st.last = k; st.picked = k;
       const f = st.faces[k];
       root.classList.add('pz-pick');
-      f.btn.classList.add('pz-on');
+      f.btn.classList.add('pz-sel');
       f.face.style.minWidth = f.wLong + 'px';
       if (!reduced) f.fl.style.animation = 'pbWave 3.2s ease-in-out infinite';
       st.faces.forEach((o, j) => { o.btn.style.transform = j === k ? '' : `translateY(${j < k ? -6 : 6}px)`; });
@@ -260,7 +278,7 @@ export function createPause(deps) {
     }
     function unpickVisual() {
       const f = st.faces[st.picked];
-      f.btn.classList.remove('pz-on');
+      f.btn.classList.remove('pz-sel');
       f.face.style.minWidth = ''; f.face.style.transform = ''; f.fl.style.animation = '';
       f.sh.style.transform = '';
       st.cards[st.picked].el.style.display = 'none';
@@ -374,6 +392,7 @@ export function createPause(deps) {
     } else if (w.todo) {
       kick.textContent = 'no screen yet';
       note.textContent = 'not done yet';
+      mid.innerHTML = PREVIEWS[w.id] || '';
     } else {
       const s = data.settings;
       kick.textContent = s.info.tabs;

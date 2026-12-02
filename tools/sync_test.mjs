@@ -91,11 +91,11 @@ async function makeDevice(name, server, uid, anonymous) {
       all: async () => [...dev.nu.values()],
     },
     store: { getItem: (k) => (dev.ls.has(k) ? dev.ls.get(k) : null), setItem: (k, v) => dev.ls.set(k, String(v)) },
-    profile: { read: () => dev.profile, apply: (p) => { dev.profileApplied = p; } },
+    profile: { read: () => dev.profile, apply: (p) => { if (dev.profile.apply) dev.profile.apply(p); else dev.profileApplied = p; }, upload: () => { if (dev.profile.upload) dev.profile.upload(); } },
     onApplied: (info) => dev.applied.push(info),
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; },
     clearTimeout: () => {},
-    warn: () => {},
+    warn: (...x) => { if (process.env.DBG) console.log("WARN", ...x); },
   });
   // a local write, the way the stores do it: write, then markDirty
   dev.write = (k, v) => dev.as(async () => { dev.kv.set(k, structuredClone(v)); dev.changes.markDirty('kv', k); });
@@ -253,7 +253,7 @@ await test('failure keeps the queue and schedules a retry; nothing throws', asyn
 
 await test('profile: merge is applied, nothing happens when there is nothing to merge', async () => {
   const S = makeServer(), A = await makeDevice('a11', S, 'u1', false);
-  S.tables.user_profiles.push({ client_id: 'u1', display_name: 'Adil', settings: { zoomSpeed: 40, sbUrl: 'https://x', sbKey: 'k' }, progress: { a: { solved: true }, b: { wrongCount: 2 } }, updated_at: 'x' });
+  S.tables.user_profiles.push({ client_id: 'u1', display_name: 'Adil', settings: { zoomSpeed: 40, sbUrl: 'https://x', sbKey: 'k', _t: 5000 }, progress: { a: { solved: true }, b: { wrongCount: 2 } }, updated_at: 'x' });
   A.profile = { progress: { a: { wrong: true, wrongCount: 1 }, c: { starred: true } }, hasName: false, settings: { zoomSpeed: 22 }, settingsDefault: true };
   await run(A, () => A.sync.pull());
   const p = A.profileApplied;
@@ -306,6 +306,13 @@ await test('auth return: parse, clean, fall back when the Google account already
   await acc.signIn();
   assert.deepEqual(calls.map((x) => x[0]), ['link', 'oauth']);
   assert.equal(calls[0][1].options.redirectTo, 'https://x.github.io/satwhiteboard/');
+  // the room in the address survives the round trip; auth params do not
+  calls.length = 0;
+  const locRoom = { ...loc, search: '?room=SAT208&code=abc&error=x' };
+  const accRoom = createAccount({ getClient: () => mk({ error: null }), toast: () => {}, location: locRoom, history: { replaceState() {} }, reinit: async () => {} });
+  await accRoom.signIn();
+  assert.equal(calls[0][1].options.redirectTo, 'https://x.github.io/satwhiteboard/?room=SAT208');
+  calls.length = 0; await acc.signIn();
   // 2. the refusal comes back in the URL after the redirect
   calls.length = 0;
   const loc2 = { ...loc, search: '?room=ABC&error=server_error&error_code=identity_already_exists' };
@@ -401,5 +408,91 @@ await test('normal pull over a different local value keeps bak:<key>; bak: keys 
   assert.equal((await run(B, () => B.changes.pendingChanges())).length, 0);
 });
 
+
+/* ---- settings: one synced record, the later change wins ---- */
+function liveSettings(dev, S, settings) {
+  dev.profile = { progress: {}, hasName: true, settings, settingsDefault: false };
+  dev.profile.apply = (p) => { if (p.settings) Object.assign(dev.profile.settings, p.settings); dev.profileApplied = p; };
+  dev.uploads = [];
+  dev.upload = () => dev.as(async () => {   // what app.js syncProfileToSupabase does
+    const up = await dev.sync.settingsToUpload();
+    const row = { client_id: dev.uid, display_name: 'x', progress: {} };
+    if (up) { row.settings = up.value; dev.uploads.push(up.value); }
+    await dev.session().client.from('user_profiles').upsert(row);
+    if (up) up.done();
+  });
+  dev.profile.upload = () => { dev.upload(); };
+  return dev;
+}
+const serverSettings = (S, uid) => S.tables.user_profiles.find((r) => r.client_id === uid)?.settings;
+
+await test('settings: two devices with different settings, the later change wins on both', async () => {
+  const S = makeServer();
+  const A = liveSettings(await makeDevice('a16', S, 'u1', false), S, { stickers: ['a'], myColor: '#aaa', sbUrl: 'A' });
+  const B = liveSettings(await makeDevice('b16', S, 'u1', false), S, { stickers: ['b'], myColor: '#bbb', sbUrl: 'B' });
+  await run(A, () => A.sync.onSession()); await A.upload();
+  assert.deepEqual(Object.keys(serverSettings(S, 'u1')).sort(), ['_t', 'stickers'], 'device-only keys do not travel');
+  await run(B, () => B.sync.onSession());
+  assert.deepEqual(B.profile.settings, { stickers: ['a'], myColor: '#bbb', sbUrl: 'B' }, 'joining: the account wins, own device-only keys stay');
+  B.profile.settings.stickers = ['b2']; await B.upload();
+  await run(A, () => A.sync.pull());
+  assert.deepEqual(A.profile.settings, { stickers: ['b2'], myColor: '#aaa', sbUrl: 'A' });
+  A.profile.settings.stickers = ['a3']; await A.upload();
+  await run(B, () => B.sync.pull());
+  assert.deepEqual(B.profile.settings.stickers, ['a3']);
+  assert.deepEqual(serverSettings(S, 'u1').stickers, ['a3']);
+  assert.ok(A.uploads.every((u) => typeof u._t === 'number') && B.uploads.every((u) => typeof u._t === 'number'), 'never without _t');
+});
+
+await test('settings: joining an account, its settings win and this device-only keys are kept', async () => {
+  const S = makeServer();
+  S.tables.user_profiles.push({ client_id: 'acct', display_name: 'Adil', progress: {}, settings: { stickers: ['acct'], zoomSpeed: 40, sbUrl: 'S', _t: 100 }, updated_at: 'x' });
+  const D = liveSettings(await makeDevice('d17', S, 'acct', false), S, { stickers: ['dev'], zoomSpeed: 5, sbUrl: 'mine', sbKey: 'k', myColor: '#fff' });
+  await run(D, () => D.sync.onSession());
+  assert.deepEqual(D.profile.settings, { stickers: ['acct'], zoomSpeed: 40, sbUrl: 'mine', sbKey: 'k', myColor: '#fff' });
+  assert.equal(D.uploads.length, 0, 'nothing of this device went up');
+  assert.deepEqual(serverSettings(S, 'acct').stickers, ['acct']);
+});
+
+await test('settings: a new account with none gets this device\'s', async () => {
+  const S = makeServer();
+  const D = liveSettings(await makeDevice('d18', S, 'fresh', true), S, { stickers: ['dev'], sbUrl: 'mine' });
+  await run(D, () => D.sync.onSession());
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(serverSettings(S, 'fresh') && Object.keys(serverSettings(S, 'fresh')).sort(), ['_t', 'stickers']);
+});
+
+await test('settings: server settings without _t lose to a stamped local change, but win on a uid switch', async () => {
+  const S = makeServer();
+  S.tables.user_profiles.push({ client_id: 'u1', display_name: 'Adil', progress: {}, settings: { stickers: ['old'] }, updated_at: 'x' });
+  const A = liveSettings(await makeDevice('a19', S, 'u1', false), S, { stickers: ['mine'] });
+  A.ls.set('tira_sync_uid', 'u1');
+  await run(A, () => A.sync.pull());
+  assert.deepEqual(A.profile.settings.stickers, ['mine'], 'time 0 vs time 0: nothing applied');
+  await A.upload();
+  assert.equal(A.uploads.length, 0, 'never stamped, so not uploaded');
+  A.profile.settings.stickers = ['mine2']; await A.upload();
+  assert.equal(serverSettings(S, 'u1').stickers[0], 'mine2');
+  assert.ok(serverSettings(S, 'u1')._t > 0);
+  // a device joining the same kind of account takes the server's
+  S.tables.user_profiles.push({ client_id: 'u2', display_name: 'Adil', progress: {}, settings: { stickers: ['old2'] }, updated_at: 'x' });
+  const B = liveSettings(await makeDevice('b19', S, 'u2', false), S, { stickers: ['b'] });
+  await run(B, () => B.sync.onSession());
+  assert.deepEqual(B.profile.settings.stickers, ['old2']);
+  assert.equal(B.uploads.length, 0);
+});
+
+await test('settings: unchanged settings are not uploaded again', async () => {
+  const S = makeServer();
+  const A = liveSettings(await makeDevice('a20', S, 'u1', false), S, { stickers: ['a'] });
+  await run(A, () => A.sync.onSession()); await A.upload();
+  const n = A.uploads.length;
+  assert.equal(n, 1);
+  await A.upload(); await run(A, () => A.sync.pull()); await A.upload();
+  assert.equal(A.uploads.length, n);
+  assert.equal(await A.as(() => A.sync.settingsToUpload()), null);
+  A.profile.settings.sbUrl = 'other'; await A.upload();   // device-only key: not a change
+  assert.equal(A.uploads.length, n);
+});
 
 console.log(process.exitCode ? '\nFAILED' : `\nall ${passed} passed`);

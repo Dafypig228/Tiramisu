@@ -318,6 +318,48 @@ expect('SAT cannot run a mock until its sections and timing are filled in',
 expect('a profile whose pace contradicts its length is caught',
   profiles.validateProfile({ ...profiles.NUET, secondsPerQuestion: 60 }).length > 0);
 
+// the current exam: SAT never lists NUET, NUET never lists SAT
+const examMod = await import(pathToFileURL(join(root, 'src/world/exam.js')).href);
+const mixed = [{ id: 's1', topic: 'Linear' }, { id: 'n1', photo: true, topic: 'NUET · Math' }, { id: 's2', topic: 'Circles' },
+  { id: 'n2', photo: true, topic: 'NUET · Problem solving' }, { id: 'x1', exam: 'nuet' }];
+expect('a photo question is NUET, any other is SAT',
+  examMod.examOf(mixed[0]) === 'sat' && examMod.examOf(mixed[1]) === 'nuet' && examMod.examOf(null) === 'sat');
+expect('an explicit exam on a record wins', examMod.examOf(mixed[4]) === 'nuet');
+expect('SAT sees no NUET question', examMod.examIndexes(mixed, 'sat').join() === '0,2');
+expect('NUET sees no SAT question', examMod.examIndexes(mixed, 'nuet').join() === '1,3,4');
+expect('examQuestions keeps list order', examMod.examQuestions(mixed, 'nuet').map((q) => q.id).join() === 'n1,n2,x1');
+const mem = { v: null, getItem() { return this.v; }, setItem(k, v) { this.v = v; } };
+expect('nothing remembered means SAT', examMod.readExam(mem) === 'sat');
+examMod.writeExam(mem, 'nuet');
+expect('the exam is remembered', examMod.readExam(mem) === 'nuet');
+mem.v = 'gre';
+expect('a stored exam nobody knows falls back to SAT', examMod.readExam(mem) === 'sat');
+expect('a NUET topic loses its prefix in the nav pill', examMod.topicShort({ topic: 'NUET · Math' }) === 'Math');
+
+// pen marks on the options (S1): the design's thresholds
+const marks = await import(pathToFileURL(join(root, 'src/desk/option-marks.js')).href);
+const solveMod = await import(pathToFileURL(join(root, 'src/desk/solve-math.js')).href);
+const row = ['A', 'B', 'C', 'D', 'E'].map((l, i) => ({ l, x: i * 108, y: 0, w: 100, h: 70 }));
+const line = (x1, y1, x2, y2, n = 20) => Array.from({ length: n + 1 }, (_, i) => ({ x: x1 + (x2 - x1) * i / n, y: y1 + (y2 - y1) * i / n }));
+const loop = (cx, cy, rx, ry, n = 40) => Array.from({ length: n + 1 }, (_, i) => ({ x: cx + rx * Math.cos(2 * Math.PI * i / n), y: cy + ry * Math.sin(2 * Math.PI * i / n) }));
+const c = (r) => JSON.stringify(r);
+expect('a loop round C picks C', c(marks.classify(loop(258, 35, 60, 50), row)) === c({ l: 'C', kind: 'circle' }));
+expect('a loop wider than two options picks nothing', marks.classify(loop(250, 35, 250, 50), row) === null);
+expect('a straight stroke through B crosses B out', c(marks.classify(line(120, 5, 190, 65), row)) === c({ l: 'B', kind: 'slash' }));
+expect('a stroke that only grazes an option crosses nothing', marks.classify(line(80, 35, 112, 35), row) === null);
+expect('a wavy stroke is not a cross-out',
+  marks.classify(Array.from({ length: 30 }, (_, i) => ({ x: 120 + i * 2.4, y: 35 + (i % 2 ? 28 : -28) })), row) === null);
+expect('a dot is nothing', marks.classify(line(50, 30, 53, 32, 5), row) === null);
+expect('an open stroke that is a loop but not closed is not a pick',
+  marks.classify(loop(258, 35, 60, 50, 40).slice(0, 22), row) === null || marks.classify(loop(258, 35, 60, 50, 40).slice(0, 22), row).kind !== 'circle');
+expect('a stroke away from the options never reaches classify',
+  !marks.touchesArea(line(0, 200, 400, 260), marks.areaOf(row)) && marks.touchesArea(line(0, 30, 50, 40), marks.areaOf(row)));
+expect('letters and short answers lay out as a row, long ones stack',
+  !marks.stacked(['A', 'B', '2√3', '3√2']) && marks.stacked(['A', 'The hypotenuse is 4']));
+expect('the Aa size and the card position survive bad storage',
+  solveMod.readFs({ getItem: () => '99' }) === 18 && solveMod.readFs({ getItem: () => '22' }) === 22
+  && solveMod.readPos({ getItem: () => '{oops' }) === null && solveMod.readPos({ getItem: () => '{"x":3,"y":4}' }).y === 4);
+
 // ---- 5. no duplicate question ids across the banks ----
 const html = readFileSync(join(root, 'index.html'), 'utf8');
 

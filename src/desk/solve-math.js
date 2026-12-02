@@ -1,0 +1,411 @@
+/**
+ * desk/solve-math.js — S1, the page he solves a NUET math question on.
+ *
+ * The accepted design is Solve-Math (cream card, grip, Aa, adaptive options,
+ * pen marks, a quiet question-bank run). This is that design in plain DOM. The
+ * card lives in the world layer, so the board and the camera treat it as they
+ * treat the old question card, which stays in the page, invisible, because a
+ * lot of code still reads it.
+ *
+ * What it owns: the card, the option marks (the pure part is option-marks.js),
+ * the Check / try again / Show answer run, the count-up clock. What it does not
+ * own: ink (the board), answers and progress (app.js, reached through deps),
+ * and which question is open. It writes nothing of its own to the board except
+ * one tag on a stroke (`optMark`), so a crossed-out option comes back with its
+ * ink after a reload and goes when that ink goes.
+ *
+ * Nothing runs while he draws. `onStroke` is called once, from pointer-up.
+ *
+ * Skipped on purpose: a photo question has no separate figure (the photo is
+ * the whole question), so there is no drag-out for it. The "Unsure" toggle in
+ * the design has no data behind it yet, so it is not drawn.
+ */
+import { areaOf, classify, stacked, touchesArea } from './option-marks.js';
+import { topicShort } from '../world/exam.js';
+
+export const FS_KEY = 'tira.questionFs';
+export const POS_KEY = 'tira.cardPos';
+export const FS_MIN = 14;
+export const FS_MAX = 26;
+
+/** The font size he last chose, clamped; 18 when nothing valid is stored. */
+export function readFs(storage) {
+  try { const v = parseInt(storage.getItem(FS_KEY), 10); if (v >= FS_MIN && v <= FS_MAX) return v; } catch { /* default */ }
+  return 18;
+}
+/** Where he left the card ({x, y} in board units) or null for "where it starts". */
+export function readPos(storage) {
+  try {
+    const q = JSON.parse(storage.getItem(POS_KEY) || 'null');
+    if (q && Number.isFinite(q.x) && Number.isFinite(q.y)) return { x: q.x, y: q.y };
+  } catch { /* default */ }
+  return null;
+}
+/** Card width in board units. A photo question is as wide as the size he picked. */
+export function cardWidth(fs, isStack, isPhoto) {
+  if (isPhoto) return Math.round(560 + (fs - 18) * 24);
+  return Math.round((isStack ? 560 : 500) + (fs - 18) * (isStack ? 16 : 14));
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const ICON = {
+  x: 'M6 6l12 12M18 6L6 18',
+  back: 'M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
+  eyeOn: 'M3 12s4-6 9-6 9 6 9 6-4 6-9 6-9-6-9-6zM14.5 12a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0',
+  eyeOff: 'M3 3l18 18M10.6 6.1A9.7 9.7 0 0 1 12 6c5 0 9 6 9 6a15 15 0 0 1-2.7 3.3M6.4 6.4C4.2 7.9 3 12 3 12s4 6 9 6a8.7 8.7 0 0 0 4.2-1.1',
+};
+const svg = (d, w = 10, sw = 3.4) => `<svg aria-hidden="true" width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"></path></svg>`;
+
+/**
+ * @param {Object} deps
+ * @param {HTMLElement} deps.mount           the world layer: the card goes in here
+ * @param {HTMLElement} deps.clockBefore     the clock pill is put in front of this
+ * @param {Storage} deps.storage
+ * @param {{x:number,y:number,z:number}} deps.cam
+ * @param {(sx:number, sy:number) => {x:number,y:number}} deps.screenToWorld
+ * @param {() => Object[]} deps.objects      the live board
+ * @param {(keep:(o:Object)=>boolean, undoable:boolean) => void} deps.removeInk
+ * @param {(patch:Object) => void} deps.setAnswer
+ * @param {(q:Object, ok:boolean, shown:string) => void} deps.recordAnswer
+ * @param {() => void} deps.next
+ * @param {() => boolean} deps.isStarred
+ * @param {() => void} deps.toggleStar
+ * @param {(world:{x:number,y:number}) => void} deps.copyFigure
+ * @param {(el:Element) => void} deps.renderMath
+ * @param {(s:string) => void} deps.toast
+ */
+export function createSolveMath(deps) {
+  const root = document.createElement('div');
+  root.className = 's1-card';
+  root.style.display = 'none';
+  deps.mount.appendChild(root);
+
+  const clockEl = document.createElement('span');
+  clockEl.className = 's1-clock';
+  clockEl.style.display = 'none';
+  deps.clockBefore.parentNode.insertBefore(clockEl, deps.clockBefore);
+
+  const calm = () => window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  /** Everything about the open question that is not on the board. */
+  let S = null;
+  let fs = readFs(deps.storage);
+  let pos = readPos(deps.storage);
+  let tick = 0, hintTimer = 0, rafRefresh = 0, timerHidden = false;
+  try { timerHidden = deps.storage.getItem('tira.s1ClockHidden') === '1'; } catch { /* shown */ }
+
+  const q = () => S && S.q;
+  const vals = () => { const c = (S && S.q.choices) || {}; return Object.keys(c).map((k) => [k, String(c[k] ?? '')]); };
+  const isCrossed = (l) => S.xCrossed.has(l) || S.inkCrossed.has(l);
+  const isTried = (l) => S.tried.includes(l);
+
+  // ---------- geometry ----------
+  function optRects() {
+    const out = [];
+    root.querySelectorAll('[data-opt]').forEach((n) => {
+      const b = n.getBoundingClientRect();
+      const a = deps.screenToWorld(b.left, b.top), c = deps.screenToWorld(b.right, b.bottom);
+      out.push({ l: n.getAttribute('data-opt'), x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y });
+    });
+    return out;
+  }
+  function place() {
+    const w = S ? cardWidth(fs, stacked(vals().map((v) => v[1])), !!S.q.photo) : 560;
+    root.style.width = w + 'px';
+    const p = pos || { x: -Math.round(w / 2), y: -240 };
+    root.style.left = Math.round(p.x) + 'px';
+    root.style.top = Math.round(p.y) + 'px';
+  }
+
+  // ---------- drawing the card ----------
+  function renderShell() {
+    const Q = S.q;
+    root.innerHTML = `
+      <div class="s1Head">
+        <button type="button" class="s1Grip s1-hit" title="Drag to move the card · double-click to put it back" aria-label="Move the card"><svg aria-hidden="true" width="10" height="16" viewBox="0 0 10 16" fill="#B9A08A"><circle cx="2.5" cy="3" r="1.5"/><circle cx="7.5" cy="3" r="1.5"/><circle cx="2.5" cy="8" r="1.5"/><circle cx="7.5" cy="8" r="1.5"/><circle cx="2.5" cy="13" r="1.5"/><circle cx="7.5" cy="13" r="1.5"/></svg></button>
+        <span class="s1Chip">${esc(topicShort(Q))} · ${esc(String(Q.num || '').replace('#', 'Q'))}</span>
+        <span class="s1Aa"><span class="s1AaL">A<span>a</span></span>
+          <button type="button" class="s1Btn s1-hit" data-fs="-1" aria-label="Smaller text">−</button>
+          <span class="s1FsN"></span>
+          <button type="button" class="s1Btn s1-hit" data-fs="1" aria-label="Bigger text">+</button></span>
+        <button type="button" class="s1Star s1Press s1-hit" aria-label="Star this question" title="Star it to find it again"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg></button>
+      </div>
+      <div class="s1Body"></div>
+      <div class="s1Hint" hidden></div>
+      <div class="s1Opts"></div>
+      <div class="s1Foot"></div>
+      <div class="s1Ink"></div>`;
+    const grip = root.querySelector('.s1Grip');
+    grip.addEventListener('pointerdown', gripDown);
+    grip.addEventListener('dblclick', () => { try { deps.storage.removeItem(POS_KEY); } catch { /* ok */ } pos = null; root.classList.add('s1-glide'); place(); setTimeout(() => root.classList.remove('s1-glide'), 340); });
+    root.querySelectorAll('[data-fs]').forEach((b) => b.addEventListener('click', () => setFs(fs + Number(b.dataset.fs))));
+    root.querySelector('.s1Star').addEventListener('click', () => { deps.toggleStar(); paintStar(); });
+    renderBody();
+  }
+  function paintStar() {
+    const b = root.querySelector('.s1Star'); if (b) b.classList.toggle('on', !!deps.isStarred());
+  }
+  function renderBody() {
+    const Q = S.q, body = root.querySelector('.s1Body');
+    root.querySelector('.s1FsN').textContent = fs;
+    if (Q.photo) {
+      // An image-only source shows its crop (ARCHITECTURE.md D1): the photo sits where the question text would.
+      body.innerHTML = Q.diagramHtml || '';
+      const img = body.querySelector('img');
+      if (img) { img.className = 's1Photo'; img.style.maxHeight = Math.round(520 * cardWidth(fs, false, true) / 560) + 'px'; img.draggable = false; }
+    } else {
+      body.innerHTML = `<div class="s1Q" style="font:500 ${fs}px Fredoka, sans-serif;line-height:1.4"></div>${Q.diagramHtml ? '<div class="s1Fig" title="Drag onto the board to draw on it"><span class="s1FigBox"></span><span class="s1FigTag">drag</span></div>' : ''}`;
+      const qt = body.querySelector('.s1Q'); qt.innerHTML = Q.prompt || '';
+      deps.renderMath(qt);
+      const fig = body.querySelector('.s1Fig');
+      if (fig) { fig.querySelector('.s1FigBox').innerHTML = Q.diagramHtml; fig.addEventListener('pointerdown', figDown); }
+    }
+    place();
+    renderOpts(); renderFoot(); renderInk(); paintStar();
+  }
+  function renderOpts() {
+    if (!S) return;
+    const list = vals(), stack = stacked(list.map((v) => v[1]));
+    const optH = stack ? Math.round(fs * 2.6) : Math.round(fs * 3.9), ofs = stack ? Math.max(13, Math.round(fs * 0.83)) : fs;
+    const el = root.querySelector('.s1Opts');
+    el.style.cssText = `display:flex;flex-direction:${stack ? 'column' : 'row'};gap:${stack ? 7 : 8}px;margin-top:16px`;
+    const ans = S.q.answer, fx = S.fx; S.fx = null;
+    el.innerHTML = list.map(([l, v]) => {
+      const tried = isTried(l), right = !!S.status && l === ans;
+      const x = (isCrossed(l) || tried) && !right, p = l === S.pick && !right;
+      let tag = '', tagC = '#8A6A52';
+      if (tried) { tag = l === S.first ? 'first try ✗' : 'not this one'; tagC = '#C2452D'; }
+      if (right) { tag = S.status === 'shown' ? 'answer' : (S.first === ans || !S.first ? 'right · 1st try' : 'right'); tagC = '#4E7A2E'; }
+      const anim = fx && fx.l === l ? `s1${fx.kind} .${fx.kind === 'Right' ? 42 : fx.kind === 'Wrong' ? 44 : 26}s cubic-bezier(.22,.8,.3,1)` : 'none';
+      const bg = right ? '#E4F0D6' : p ? '#F6E6D0' : x ? '#F7EFE4' : '#FFF9F0';
+      const dot = right ? '#A8C98E' : p ? '#EBC27A' : 'transparent';
+      const bd = x ? '#C9B29A' : '#4A2E1E', fg = x ? '#A08670' : '#2A1D16';
+      const sh = x ? 'none' : (p || right ? '0 3px 0 #4A2E1E' : '0 2px 0 #4A2E1E');
+      const tf = p || right ? 'translateY(-3px) rotate(-3deg)' : 'none';
+      const bare = v === '';
+      return `<span class="s1Opt" data-opt="${esc(l)}" style="flex:${stack ? 'none' : '1'};min-height:${optH}px;padding:${stack ? '6px 30px 6px 10px' : '0'};border:2px solid ${bd};background:${bg};box-shadow:${sh};opacity:${x ? 0.62 : 1};transform:${tf};animation:${anim};flex-direction:${stack ? 'row' : 'column'};justify-content:${stack ? 'flex-start' : 'center'};gap:${stack ? 10 : 2}px">
+        <button type="button" class="s1Let s1-hit" data-pick="${esc(l)}" aria-label="Pick ${esc(l)}" title="Pick ${esc(l)}" style="position:${stack ? 'static' : 'absolute'};width:${stack ? 22 : 18}px;height:${stack ? 22 : 18}px;border:1.5px solid ${bd};background:${dot};color:${fg}">${bare ? '' : esc(l)}</button>
+        <span class="s1OT" style="margin-top:${stack || bare ? 0 : 6}px;font:${p || right ? 600 : 500} ${bare ? Math.round(ofs * 1.15) : ofs}px Fredoka, sans-serif;color:${fg};text-decoration:${x && !bare ? 'line-through' : 'none'}">${esc(bare ? l : v)}</span>
+        <button type="button" class="s1X s1-hit" data-x="${esc(l)}" title="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" aria-label="${x ? 'Bring ' + esc(l) + ' back' : 'Cross out ' + esc(l)}" style="background:${x ? '#F6E6D0' : '#FFF9F0'};opacity:${x ? 1 : ''}">${svg(x ? ICON.back : ICON.x)}</button>
+        <span class="s1Tag" style="position:${stack ? 'static' : 'absolute'};margin-left:${stack ? 'auto' : 0};color:${tagC}">${esc(tag)}</span>
+      </span>`;
+    }).join('');
+    el.querySelectorAll('.s1Let').forEach((b) => b.addEventListener('click', () => choose(b.dataset.pick)));
+    el.querySelectorAll('.s1X').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const l = b.dataset.x;
+      if (S.status && l === S.q.answer) return;
+      if (isTried(l) && !isCrossed(l)) return;
+      toggleCross(l);
+    }));
+  }
+  function foot() {
+    const Q = S.q, st = S.status, tried = S.tried.length;
+    if (st === 'right') return S.first === Q.answer ? 'Right on the first try.' : 'Right. Your first try is saved too.';
+    if (st === 'shown') return 'Answer shown. Your tries are saved.';
+    if (tried) return 'Not this one. Try again, or show the answer.';
+    return 'Circle an option with the pen to pick it, slash one to cross it out. Tap its dot to pick it.';
+  }
+  function renderFoot() {
+    if (!S) return;
+    const Q = S.q, st = S.status, tried = S.tried.length;
+    const hasHint = !!(Q.hint && (!Array.isArray(Q.hint) || Q.hint.length));
+    const f = root.querySelector('.s1Foot');
+    const stack = stacked(vals().map((v) => v[1]));
+    f.style.marginTop = (stack ? 16 : 24) + 'px';
+    f.innerHTML = `<span class="s1FootT" style="color:${tried && !st ? '#C2452D' : '#8A6A52'}">${esc(foot())}</span>
+      ${hasHint && !st && !S.hintOpen ? '<button type="button" class="s1Hold s1-hit" title="Hold to open a hint"><span class="s1HoldFill"></span><span style="position:relative">Hint · hold</span></button>' : ''}
+      ${!st && tried ? '<button type="button" class="s1Show s1Press s1-hit">Show answer</button>' : ''}
+      <button type="button" class="s1Main s1Press s1-hit" style="opacity:${!st && !S.pick ? 0.55 : 1}">${st ? 'Next' : 'Check'}<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>`;
+    f.querySelector('.s1Main').addEventListener('click', check);
+    const sh = f.querySelector('.s1Show'); if (sh) sh.addEventListener('click', showAnswer);
+    const hb = f.querySelector('.s1Hold');
+    if (hb) {
+      hb.addEventListener('pointerdown', (e) => { e.preventDefault(); holdStart(hb); });
+      ['pointerup', 'pointerleave', 'pointercancel'].forEach((t) => hb.addEventListener(t, holdStop));
+    }
+    const hint = root.querySelector('.s1Hint');
+    if (S.hintOpen) { hint.hidden = false; hint.innerHTML = `<span class="s1HintTag">hint</span>${esc(Array.isArray(Q.hint) ? Q.hint[0] : Q.hint)}`; } else hint.hidden = true;
+  }
+  function renderInk() {
+    const n = S ? S.inkN : 0;
+    root.querySelector('.s1Ink').innerHTML = `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l4-1 11-11-3-3L5 16z"/></svg>Your ink is kept with this question${n ? ` · ${n} ${n === 1 ? 'stroke' : 'strokes'}` : ''}`;
+  }
+
+  // ---------- doing things ----------
+  function setFs(v) {
+    v = Math.max(FS_MIN, Math.min(FS_MAX, v));
+    if (v === fs) return;
+    fs = v; try { deps.storage.setItem(FS_KEY, String(v)); } catch { /* ok */ }
+    if (S) renderBody();
+  }
+  function choose(l) {
+    if (!S || S.status || isTried(l)) return;
+    S.pick = l; S.fx = { l, kind: 'Sink' };
+    if (S.xCrossed.has(l)) S.xCrossed.delete(l);
+    deps.setAnswer({ pick: l, result: null });
+    renderOpts(); renderFoot();
+  }
+  /** Cross an option out, or bring it back (and take its pen marks off the board). */
+  function toggleCross(l, fromStroke) {
+    if (isCrossed(l)) {
+      S.xCrossed.delete(l);
+      if (S.inkCrossed.has(l)) { deps.removeInk((o) => o.optMark !== l, !fromStroke); S.inkCrossed.delete(l); }
+    } else {
+      S.xCrossed.add(l);
+      if (S.pick === l) S.pick = null;
+    }
+    renderOpts(); renderFoot();
+  }
+  function check() {
+    if (!S) return;
+    if (S.status) { deps.next(); return; }
+    const pick = S.pick, Q = S.q;
+    if (!pick) return;
+    if (!Q.answer) { deps.toast('No answer key saved for this one'); return; }
+    if (!S.first) S.first = pick;
+    if (pick === Q.answer) {
+      S.status = 'right'; S.fx = { l: pick, kind: 'Right' }; S.tEnd = Date.now();
+      deps.setAnswer({ pick, result: 'correct' });
+      deps.recordAnswer(Q, true, pick);
+    } else {
+      S.tried.push(pick); S.pick = null; S.fx = { l: pick, kind: 'Wrong' };
+      deps.setAnswer({ pick, result: 'wrong' });
+      deps.recordAnswer(Q, false, pick);
+    }
+    renderOpts(); renderFoot(); paintClock();
+  }
+  function showAnswer() {
+    if (!S || S.status) return;
+    S.status = 'shown'; S.pick = null; S.tEnd = Date.now();
+    deps.setAnswer({ pick: null, result: null });
+    renderOpts(); renderFoot(); paintClock();
+  }
+  function holdStart(btn) {
+    clearInterval(hintTimer);
+    let fill = 0; const bar = btn.querySelector('.s1HoldFill');
+    hintTimer = setInterval(() => {
+      fill = Math.min(100, fill + 10);
+      if (bar) bar.style.width = fill + '%';
+      if (fill >= 100) { clearInterval(hintTimer); S.hintOpen = true; renderFoot(); }
+    }, 50);
+  }
+  function holdStop() {
+    clearInterval(hintTimer);
+    const bar = root.querySelector('.s1HoldFill'); if (bar) bar.style.width = '0%';
+  }
+
+  // ---------- the card moves only by its grip ----------
+  function gripDown(e) {
+    e.preventDefault();
+    const grip = e.currentTarget;
+    try { grip.setPointerCapture(e.pointerId); } catch { /* ok */ }
+    const startX = e.clientX, startY = e.clientY;
+    const p0 = pos || { x: parseFloat(root.style.left) || 0, y: parseFloat(root.style.top) || 0 };
+    root.classList.add('s1-drag'); grip.classList.add('on');
+    const move = (ev) => {
+      pos = { x: p0.x + (ev.clientX - startX) / deps.cam.z, y: p0.y + (ev.clientY - startY) / deps.cam.z };
+      root.style.left = Math.round(pos.x) + 'px'; root.style.top = Math.round(pos.y) + 'px';
+    };
+    const up = () => {
+      grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
+      root.classList.remove('s1-drag'); grip.classList.remove('on');
+      try { deps.storage.setItem(POS_KEY, JSON.stringify(pos)); } catch { /* ok */ }
+    };
+    grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
+  }
+
+  // ---------- a figure dragged out of the card (questions that have one) ----------
+  function figDown(e) {
+    e.preventDefault(); e.stopPropagation();
+    const src = e.currentTarget.querySelector('.s1FigBox');
+    const ghost = document.createElement('div');
+    ghost.className = 's1-ghost'; ghost.innerHTML = src.innerHTML;
+    document.body.appendChild(ghost);
+    const at = (ev) => { ghost.style.left = (ev.clientX - 60) + 'px'; ghost.style.top = (ev.clientY - 44) + 'px'; };
+    at(e);
+    const move = (ev) => at(ev);
+    const up = (ev) => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      ghost.remove();
+      const b = root.getBoundingClientRect();
+      const outside = ev.clientX < b.left || ev.clientX > b.right || ev.clientY < b.top || ev.clientY > b.bottom;
+      if (outside && ev.type === 'pointerup') deps.copyFigure(deps.screenToWorld(ev.clientX, ev.clientY));
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  }
+
+  // ---------- the clock ----------
+  function paintClock() {
+    if (!S) { clockEl.style.display = 'none'; return; }
+    clockEl.style.display = '';
+    const t = fmt((S.tEnd || Date.now()) - S.t0);
+    clockEl.innerHTML = `<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M12 9v4l2 2M10 2h4"/></svg><span class="s1ClockT">${timerHidden ? '' : t}</span><button type="button" class="s1EyeB" title="${timerHidden ? 'Show the clock' : 'Hide the clock'}" aria-label="${timerHidden ? 'Show the clock' : 'Hide the clock'}">${svg(timerHidden ? ICON.eyeOff : ICON.eyeOn, 17, 2.2)}</button>`;
+    clockEl.querySelector('.s1EyeB').onclick = () => { timerHidden = !timerHidden; try { deps.storage.setItem('tira.s1ClockHidden', timerHidden ? '1' : '0'); } catch { /* ok */ } paintClock(); };
+  }
+
+  // ---------- keeping in step with the board ----------
+  /** Re-read what the board knows: marks on strokes, and how many strokes there are. */
+  function refresh() {
+    if (!S) return;
+    const objs = deps.objects(), marks = new Set();
+    let n = 0;
+    for (const o of objs) { if (o.type === 'stroke') { n++; if (o.optMark) marks.add(o.optMark); } }
+    let changed = marks.size !== S.inkCrossed.size;
+    marks.forEach((m) => { if (!S.inkCrossed.has(m)) changed = true; });
+    S.inkCrossed = marks;
+    if (n !== S.inkN) { S.inkN = n; renderInk(); }
+    if (changed) { renderOpts(); renderFoot(); }
+  }
+  const soon = () => { if (rafRefresh) return; rafRefresh = requestAnimationFrame(() => { rafRefresh = 0; refresh(); }); };
+  // Pointer-up and key-up are both outside any stroke; this is where undo, erase and a peer's changes get noticed.
+  window.addEventListener('pointerup', soon);
+  window.addEventListener('keyup', soon);
+
+  return {
+    /** Is the S1 card the one on screen? */
+    active: () => !!S,
+    /** Open a question on this page. Call after its board is loaded. */
+    show(question) {
+      clearInterval(tick); holdStop();
+      S = { q: question, pick: null, tried: [], first: null, status: null, fx: null, hintOpen: false,
+        xCrossed: new Set(), inkCrossed: new Set(), inkN: 0, t0: Date.now(), tEnd: 0 };
+      root.style.display = '';
+      document.body.classList.add('s1-on');
+      renderShell(); refresh(); paintClock();
+      tick = setInterval(() => { if (S && !S.tEnd) { const t = clockEl.querySelector('.s1ClockT'); if (t && !timerHidden) t.textContent = fmt(Date.now() - S.t0); } }, 1000);
+    },
+    /** Back to the ordinary question card. */
+    hide() {
+      clearInterval(tick); holdStop();
+      S = null; root.style.display = 'none'; clockEl.style.display = 'none';
+      document.body.classList.remove('s1-on');
+    },
+    /** The Check button / Enter. */
+    check,
+    refresh,
+    /**
+     * A pen stroke has just ended. Looks at it only if it reaches the options.
+     * @param {Object} obj  the finished stroke ({ type: 'stroke', points })
+     * @returns {'drop'|null} 'drop' = it was the stroke that brought an option back; remove it
+     */
+    onStroke(obj) {
+      if (!S || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || obj.points.length < 4) return null;
+      const rects = optRects();
+      if (!touchesArea(obj.points, areaOf(rects))) return null;
+      const hit = classify(obj.points, rects);
+      if (!hit) return null;
+      if (hit.kind === 'circle') { choose(hit.l); return null; }
+      if (isCrossed(hit.l)) { toggleCross(hit.l, true); return 'drop'; }
+      if (S.status && hit.l === S.q.answer) return null;
+      obj.optMark = hit.l; S.inkCrossed.add(hit.l);
+      if (S.pick === hit.l) S.pick = null;
+      renderOpts(); renderFoot();
+      return null;
+    },
+    /** For tests and the room: who is open. */
+    question: q,
+    calm,
+  };
+}

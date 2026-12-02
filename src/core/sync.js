@@ -36,6 +36,11 @@ const BUCKET = 'user-files';
 const UID_KEY = 'tira_sync_uid';
 const CURSOR_KEY = 'tira_sync_cursor_';   // + uid -> { kv, nuet } server updated_at
 const HASH_KEY = 'tira_sync_hash_';        // + uid -> { "kv:key": { h, t } } content last in step with that account
+/** Settings that belong to this device and never travel (the one list). */
+export const DEVICE_ONLY_SETTINGS = ['sbUrl', 'sbKey', 'myColor', 'myColorPicked'];
+const SET_T_KEY = 'tira_sync_settings_t';     // when the synced part of the settings last changed on this device
+const SET_FP_KEY = 'tira_sync_settings_fp';   // fingerprint of the synced part at that time
+const SET_SRV_KEY = 'tira_sync_settings_srv_';   // + uid -> the settings `_t` the account is known to have
 const BAK = 'bak:';   // local-only copy of a board a pull replaced; never queued, never sent
 const PAGE = 500;
 const BATCH = 20;
@@ -76,7 +81,7 @@ export function mergeProgress(local, remote) {
  * @returns {boolean}
  */
 export function settingsAreDefault(settings, defaults) {
-  const skip = new Set(['sbUrl', 'sbKey', 'myColor', 'myColorPicked']);
+  const skip = new Set(DEVICE_ONLY_SETTINGS);
   const s = settings || {}, d = defaults || {};
   for (const k of new Set([...Object.keys(s), ...Object.keys(d)])) {
     if (skip.has(k)) continue;
@@ -110,6 +115,19 @@ function fingerprint(str) {
   return h.toString(36) + ':' + str.length;
 }
 
+/** The part of the settings that syncs: no device-only keys, no `_t`. @returns {Object} a copy */
+export function syncedSettings(settings) {
+  const out = {};
+  for (const k of Object.keys(settings || {})) if (k !== '_t' && !DEVICE_ONLY_SETTINGS.includes(k)) out[k] = settings[k];
+  return out;
+}
+
+function stable(v) {
+  if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+  if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+  return JSON.stringify(v) ?? 'null';
+}
+
 /**
  * @param {Object} deps
  * @param {() => Promise<{client:Object, uid:string, anonymous:boolean}|null>} deps.getSession
@@ -121,6 +139,8 @@ function fingerprint(str) {
  * @param {{read:Function,apply:Function}} [deps.profile]
  *   read() -> { progress, name, hasName, settings, settingsDefault }
  *   apply({ progress, name, settings }) saves, repaints and re-uploads.
+ *   upload() (optional) uploads the profile row now; sync calls it when this
+ *   device's settings are newer than the account's.
  * @param {(info:{kv:string[], nuet:string[], profile:boolean}) => void} [deps.onApplied]
  * @param {number} [deps.delayMs]  quiet time before a push (default 4000)
  * @param {Function} [deps.setTimeout] @param {Function} [deps.clearTimeout]
@@ -145,6 +165,48 @@ export function createSync(deps) {
   const wr = (k, v) => { try { store.setItem(k, JSON.stringify(v)); } catch {} };
   const hashes = (uid) => rd(HASH_KEY + uid, {});
   function setHash(uid, kind, key, h, t) { const m = hashes(uid); m[kind + ':' + key] = { h, t }; wr(HASH_KEY + uid, m); }
+
+  /* ------------------------------------------------------------ settings */
+
+  const srvT = (uid) => { const v = store.getItem(SET_SRV_KEY + uid); return v == null || v === '' || isNaN(Number(v)) ? null : Number(v); };   // 0 is a real answer
+  const fpOf = (settings) => fingerprint(stable(syncedSettings(settings)));
+
+  /**
+   * Stamp the synced settings when they differ from the last fingerprint. The
+   * first time ever there is nothing to compare: the fingerprint is taken and
+   * the stamp stays 0 (no claim to being newer than anything).
+   * @returns {number} local "settings changed at", 0 if never
+   */
+  function trackSettings() {
+    if (!profile) return 0;
+    const fp = fpOf(profile.read().settings);
+    let t = rd(SET_T_KEY, 0);
+    const old = store.getItem(SET_FP_KEY);
+    if (old == null) { store.setItem(SET_FP_KEY, fp); return t; }
+    if (old !== fp) { t = Math.max(Date.now(), t + 1); wr(SET_T_KEY, t); store.setItem(SET_FP_KEY, fp); }
+    return t;
+  }
+
+  /**
+   * What the profile upload should send as `settings`, or null for "leave the
+   * account's settings alone". Never returns an object without `_t`.
+   * @returns {Promise<{value:Object, done:()=>void}|null>} call done() once the upload went through
+   */
+  async function settingsToUpload() {
+    try {
+      if (!profile) return null;
+      const a = await getSession();
+      if (!a) return null;
+      const t = trackSettings();
+      const known = srvT(a.uid);
+      if (!t || (known == null && !a.anonymous)) return null;   // never stamped, or the account was not read yet
+      if (known != null && t <= known) return null;             // the account already has this
+      return {
+        value: { ...syncedSettings(profile.read().settings), _t: t },
+        done: () => wr(SET_SRV_KEY + a.uid, Math.max(t, srvT(a.uid) || 0)),
+      };
+    } catch (e) { warn('settings', e && e.message || e); return null; }
+  }
 
   /* ---------------------------------------------------------------- push */
 
@@ -307,7 +369,7 @@ export function createSync(deps) {
       applied.nuet.push(row.id);
     });
 
-    applied.profile = await pullProfile(a);
+    applied.profile = await pullProfile(a, sw);
   }
 
   // Oldest first, resuming at the saved server time. `gte`, not `gt`: one batch
@@ -332,25 +394,41 @@ export function createSync(deps) {
     }
   }
 
-  async function pullProfile(a) {
+  async function pullProfile(a, sw) {
     if (!profile) return false;
     const { data, error } = await a.client.from('user_profiles')
       .select('display_name, settings, progress').eq('client_id', a.uid).maybeSingle();
-    if (error || !data) return false;
+    if (error) { if (sw) throw error; return false; }   // a failed read must not look like "the account has nothing"
     const mine = profile.read();
-    const progress = mergeProgress(mine.progress, data.progress);
-    const out = {
-      progress: JSON.stringify(progress) !== JSON.stringify(mine.progress || {}) ? progress : null,
-      name: null, settings: null,
-    };
-    if (!mine.hasName && data.display_name && data.display_name !== 'Friend') out.name = data.display_name;
-    if (mine.settingsDefault && data.settings && typeof data.settings === 'object') {
-      const { sbUrl, sbKey, ...rest } = data.settings;   // this device's own connection stays
-      if (!settingsAreDefault(rest, mine.settings)) out.settings = rest;
+    const out = { progress: null, name: null, settings: null };
+
+    // Settings behave like one record: the later change wins. An account with
+    // no `_t` (old code) counts as time 0; joining an account, it still wins.
+    const serverSet = data && data.settings && typeof data.settings === 'object' ? data.settings : null;
+    const sSynced = serverSet ? syncedSettings(serverSet) : {};
+    const hasSet = Object.keys(sSynced).length > 0;
+    const sT = serverSet ? Number(serverSet._t) || 0 : 0;
+    const localT = trackSettings();
+    wr(SET_SRV_KEY + a.uid, sT);
+    if (hasSet && (sw || sT > localT)) {
+      const merged = { ...syncedSettings(mine.settings), ...sSynced };
+      if (fpOf(merged) !== fpOf(mine.settings)) out.settings = sSynced;
+      // Record the result before apply(), so saving it is not taken for his edit.
+      store.setItem(SET_FP_KEY, fpOf(merged)); wr(SET_T_KEY, sT);
+    } else if (sw && !hasSet && !mine.settingsDefault && !localT) {
+      wr(SET_T_KEY, Date.now());   // the account has none: this device's become its first
     }
-    if (!out.progress && !out.name && !out.settings) return false;
-    profile.apply(out);
-    return true;
+    const newer = rd(SET_T_KEY, 0) > sT;   // this device's settings are newer than the account's
+
+    if (data) {
+      const progress = mergeProgress(mine.progress, data.progress);
+      if (JSON.stringify(progress) !== JSON.stringify(mine.progress || {})) out.progress = progress;
+      if (!mine.hasName && data.display_name && data.display_name !== 'Friend') out.name = data.display_name;
+    }
+    const changed = !!(out.progress || out.name || out.settings);
+    if (changed) profile.apply(out);   // apply() re-uploads
+    else if (newer && profile.upload) { try { profile.upload(); } catch (e) { warn('upload', e && e.message || e); } }
+    return changed;
   }
 
   /* ------------------------------------------------------------ session */
@@ -428,5 +506,5 @@ export function createSync(deps) {
     };
   }
 
-  return { push, pull, onSession, schedule, flushNow, attach };
+  return { push, pull, onSession, settingsToUpload, schedule, flushNow, attach };
 }

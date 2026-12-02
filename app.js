@@ -15,6 +15,8 @@ import { drawMark, drawPoly, drawStamp } from './src/desk/strokes.js';
 import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
+import { createSolveMath } from './src/desk/solve-math.js';
+import { examIndexes, examLabel, examOf, examQuestions, inExam, readExam, topicShort, writeExam } from './src/world/exam.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from './src/world/nuet.js';
 // accounts + sync (new behaviour lives in core/; app.js only wires it)
 import * as changes from './src/core/changes.js';
@@ -178,11 +180,12 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     if (!sb) return;
     if (!skipWait) await accountPulled;   // accounts: never upload a new device's empty progress over the account's
     try {
-      await sb.from('user_profiles').upsert({
-        client_id: clientId,
-        display_name: document.getElementById('roomNameInput').value || 'Friend',
-        settings, progress, updated_at: new Date().toISOString()
-      });
+      // Settings go up only when sync says they are newer than the account's (stamped with _t).
+      const up = await sync.settingsToUpload();
+      const row = { client_id: clientId, display_name: document.getElementById('roomNameInput').value || 'Friend', progress, updated_at: new Date().toISOString() };
+      if (up) row.settings = up.value;
+      const { error } = await sb.from('user_profiles').upsert(row);
+      if (up && !error) up.done();
     } catch {}
   }
 
@@ -218,6 +221,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
         settings,
         settingsDefault: settingsAreDefault(settings, DEFAULT_SETTINGS),
       }),
+      upload: () => syncProfileToSupabase(true),
       apply: (p) => {
         try {
           if (p.progress) { progress = p.progress; localStorage.setItem('sat_wb_progress', JSON.stringify(progress)); }
@@ -244,7 +248,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
           initTopicDropdown(); renderQuestionBrowser();
           const ni = QUESTIONS.findIndex(q => q.id === curId);
           if (ni > -1) currentIndex = ni;
-          else if (curId && !have.has(curId)) { hasLoadedCurrentQ = false; await switchQuestion(0, true, true); }
+          else if (curId && !have.has(curId)) { hasLoadedCurrentQ = false; await switchQuestion(firstOfExam(), true, true); }
           updateNavText();
         }
         // The board that is open was replaced by a newer copy from another device: show it.
@@ -931,13 +935,18 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     hasLoadedCurrentQ = false;
     currentIndex = QUESTIONS.length ? (idx + QUESTIONS.length) % QUESTIONS.length : 0;
     const q = currentQ();
+    /* ==================== NUET: exam follows the open question ==================== */
+    if (q.id !== 'empty' && !inExam(q, currentExam)) setExam(examOf(q));
+    /* END NUET */
     picked = null;
     if (typeof stopReplay === 'function' && replay) stopReplay();
     customDiagramImg = null;
     soloRevealed = false;
 
     document.getElementById('qMetaLabel').innerHTML = `<span class="topic">${escHtml(q.topic)}</span>${escHtml(q.num)}`;
-    document.getElementById('qNavTopic').textContent = q.topic;
+    /* ==================== NUET: nav pill ==================== */
+    document.getElementById('qNavTopic').textContent = q.photo ? `${topicShort(q)} · ${String(q.num).replace('#', 'Q')}` : q.topic;
+    /* END NUET */
     if (window.__tiramisuFeel) animateCard();
     missedThisVisit = false;
     updateNavText();
@@ -992,6 +1001,9 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     applyDiagramScaleUI();
     renderPhotos();
     renderBoard();
+    /* ==================== NUET: S1 solving page ==================== */
+    if (q.photo && q.id !== 'empty') solve.show(q); else solve.hide();
+    /* END NUET */
     if (!fromRemote && !forceReload) broadcastBoard(true);
     else snapshotSynced();
   }
@@ -1044,7 +1056,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   // Wrong list: a wrong answer puts the question on it. It comes off only when the question
   // is answered correctly on the FIRST try of a later visit (so A-B-C-D guessing doesn't clear it).
   let missedThisVisit = false;
-  function recordAnswer(q, correct, shown) {
+  function recordAnswer(q, correct, shown, quiet) {
     const st = { ...(progress[q.id] || {}) };
     let kind = null;
     if (correct) {
@@ -1058,9 +1070,9 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
       streak = 0;
       if (!missedThisVisit) st.wrongCount = (st.wrongCount || 0) + 1;
       st.wrong = true; missedThisVisit = true;
-      toast('Not yet. Added to the Wrong list.');
+      if (!quiet) toast('Not yet. Added to the Wrong list.');
     }
-    if (kind) celebrate(kind, null, streak);
+    if (kind && !quiet) celebrate(kind, null, streak); // S1 runs quiet: no banner, no confetti
     progress[q.id] = st;
     localStorage.setItem('sat_wb_progress', JSON.stringify(progress));
     renderQuestionBrowser(); updateNavText(); syncProfileToSupabase();
@@ -1068,6 +1080,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
       sender: peerId, name: document.getElementById('roomNameInput').value || 'Friend', questionId: q.id, shown, correct, kind, streak } });
   }
   document.getElementById('checkStatusChip').onclick = () => {
+    if (solve.active()) { solve.check(); return; } // NUET: Enter checks on the S1 card
     const q = currentQ();
     if (q.type === 'mcq') {
       if (!picked) { toast('Pick an answer first: tap its letter'); return; }
@@ -1110,13 +1123,13 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   }
   window.__w2s = worldToScreen;
 
-  const PASSTHROUGH_SEL = '.bw-head, .bw-resize, .desmos-embed, #diagCopyBtn, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row, .k-interactive, .board-widget button, .board-widget input, .cw-top, .cw-view';
+  const PASSTHROUGH_SEL = '.bw-head, .bw-resize, .desmos-embed, #diagCopyBtn, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row, .s1-hit, .k-interactive, .board-widget button, .board-widget input, .cw-top, .cw-view';
   function updateSmartPassThrough(clientX, clientY) {
     if (touchUI || pState || rightPan || spaceHeld) return;
     if (tool === 'cursor') { boardCanvas.classList.add('pass-through'); return; }
     if (!settings.smartPass) { boardCanvas.classList.remove('pass-through'); return; }
     const els = document.elementsFromPoint(clientX, clientY);
-    const sel = drawsOverWindows() ? '.board-widget, #diagCopyBtn, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row' : PASSTHROUGH_SEL;
+    const sel = drawsOverWindows() ? '.board-widget, #diagCopyBtn, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, .gridin-row, .s1-hit' : PASSTHROUGH_SEL;
     const overInteractive = els.some(el => el.matches && el.matches(sel));
     boardCanvas.classList.toggle('pass-through', overInteractive);
   }
@@ -1612,12 +1625,13 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   }
 
   /* ==================== COPY THE QUESTION'S FIGURE ==================== */
-  document.getElementById('diagCopyBtn').onclick = () => {
+  // `at` (a world point) is where S1 dropped it; the button puts it beside the card.
+  function copyQuestionFigure(at) {
     const box = document.getElementById('diagramBox');
     const img = box.querySelector('img'), svg = box.querySelector('svg');
     const place = (src, w0, h0) => {
       const r = box.getBoundingClientRect(), qr = document.getElementById('questionCard').getBoundingClientRect();
-      const pos = screenToWorld(Math.max(r.right, qr.right) + 40, r.top);
+      const pos = at ? { x: at.x - 110, y: at.y - 80 } : screenToWorld(Math.max(r.right, qr.right) + 40, r.top);
       const w = Math.min(520, w0 * 1.6), h = w * (h0 / w0);
       pushUndo();
       const id = newId();
@@ -1643,7 +1657,8 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     };
     im.onerror = () => toast('Could not copy this figure');
     im.src = url;
-  };
+  }
+  document.getElementById('diagCopyBtn').onclick = () => copyQuestionFigure();
 
   /* ==================== SHORTCUT SHEET ==================== */
   function keyName(code) { return String(code || '').replace(/^Key/, '').replace(/^Digit/, ''); }
@@ -1967,6 +1982,11 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
       clearTimeout(pState.timer);
       const finishedObj = pState.obj;
       const wasErase = pState.mode === 'erase' || scribbled;
+      /* ==================== NUET: pen marks on the options (once, here, never while drawing) ==================== */
+      if (finishedObj && !wasErase && pState.mode === 'stroke' && tool === 'pen' && !pState.snapped && solve.active() && finishedObj.type === 'stroke') {
+        if (solve.onStroke(finishedObj) === 'drop') keepObjects(o => o !== finishedObj);
+      }
+      /* END NUET */
       pState = null;
       renderBoard();
       await saveWorkspace();
@@ -1992,7 +2012,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   let pinch = null;
   let penSeen = false;
   let lastPenUp = 0;
-  const UI_TARGETS = '.board-widget, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, #diagCopyBtn, .gridin-row, button, input, textarea, select, a';
+  const UI_TARGETS = '.board-widget, .s1-hit, .choice-letter-hit, #checkStatusChip, #starQuestionBtn, #diagCopyBtn, .gridin-row, button, input, textarea, select, a';
 
   function touchesDraw() { return !(settings.stylusOnly || penSeen); }
   function setPanHint() {
@@ -2975,6 +2995,20 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   document.getElementById('closeDrawerBtn').onclick = closeDrawer;
 
   let filterTopic = 'ALL', filterDiff = 'all', filterStatus = 'any';
+  /* ==================== NUET: the current exam (SAT and NUET never share a list) ==================== */
+  // Everything that lists or steps through questions goes through inCollection / examQs, so it only
+  // sees the current exam. Ids, progress, stars and boards are untouched. src/world/exam.js.
+  let currentExam = readExam(localStorage);
+  const examQs = () => examQuestions(QUESTIONS, currentExam);
+  const firstOfExam = () => Math.max(0, examIndexes(QUESTIONS, currentExam)[0] ?? 0);
+  function setExam(exam) {
+    if (exam === currentExam) return;
+    currentExam = exam; writeExam(localStorage, exam);
+    filterTopic = 'ALL'; filterDiff = 'all'; filterStatus = 'any'; // a topic of the other exam means nothing here
+    document.querySelectorAll('#diffChips .chip-btn').forEach(b => b.classList.toggle('active', b.dataset.diff === 'all'));
+    initTopicDropdown(); renderQuestionBrowser(); updateNavText();
+  }
+  /* END NUET */
   // The "collection" = whatever the question picker filters currently show.
   function statusOk(q) {
     const st = progress[q.id] || {};
@@ -2984,6 +3018,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     return true;
   }
   function inCollection(q) {
+    if (!inExam(q, currentExam)) return false; // NUET: only the current exam
     if (filterTopic !== 'ALL' && q.topic !== filterTopic) return false;
     if (filterDiff !== 'all' && q.difficulty !== filterDiff) return false;
     return statusOk(q);
@@ -2992,7 +3027,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   function updateNavText() {
     const col = collectionIdx();
     const pos = col.indexOf(currentIndex);
-    document.getElementById('qNavText').textContent = pos === -1 ? `Not in this list · ${col.length} questions` : `Question ${pos + 1} of ${col.length}`;
+    document.getElementById('qNavText').textContent = examLabel(currentExam) + ' · ' + (pos === -1 ? `Not in this list · ${col.length} questions` : `Question ${pos + 1} of ${col.length}`);
     if (document.getElementById('qPickerBackdrop').classList.contains('show')) renderPicker();
   }
   function stepCollection(dir) {
@@ -3049,7 +3084,11 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   document.getElementById('nuetDelBtn').onclick = async () => {
     const q = currentQ(); if (!q.photo || !confirm('Delete this NUET question from this device? This cannot be undone.')) return;
     await nuetDel(q.id); const idx = QUESTIONS.findIndex(x => x.id === q.id); if (idx > -1) QUESTIONS.splice(idx, 1);
-    document.getElementById('nuetModal').classList.remove('show'); initTopicDropdown(); renderQuestionBrowser(); switchQuestion(Math.max(0, idx - 1)); toast('Deleted');
+    document.getElementById('nuetModal').classList.remove('show'); initTopicDropdown(); renderQuestionBrowser();
+    const left = examIndexes(QUESTIONS, 'nuet'); // stay in NUET: the next one, else the one before, else back to SAT
+    const nx = left.find(i => i >= idx) ?? left[left.length - 1];
+    if (nx === undefined) { setExam('sat'); switchQuestion(firstOfExam()); } else switchQuestion(nx);
+    toast('Deleted');
   };
   document.addEventListener('paste', (e) => { const m = document.getElementById('nuetModal'); if (!m.classList.contains('show')) return; const fs = [...(e.clipboardData || {}).files || []]; if (fs.length) { e.preventDefault(); e.stopPropagation(); nuetAddFiles(fs); } }, true);
   document.addEventListener('keydown', (e) => {
@@ -3062,9 +3101,11 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   nm.addEventListener('drop', (e) => { e.preventDefault(); nuetAddFiles(e.dataTransfer.files); });
 
   function initTopicDropdown() {
-    const topics = ['ALL', ...new Set(QUESTIONS.map(q => q.topic))];
+    const EQ = examQs();
+    const topics = ['ALL', ...new Set(EQ.map(q => q.topic))];
     const sel = document.getElementById('topicSelect');
-    sel.innerHTML = topics.map(t => `<option value="${t}">${t === 'ALL' ? 'All Loaded Topics (' + QUESTIONS.length + ')' : t + ' (' + QUESTIONS.filter(q => q.topic === t).length + ')'}</option>`).join('');
+    sel.innerHTML = topics.map(t => `<option value="${t}">${t === 'ALL' ? 'All Loaded Topics (' + EQ.length + ')' : t + ' (' + EQ.filter(q => q.topic === t).length + ')'}</option>`).join('');
+    sel.value = filterTopic;
     sel.onchange = (e) => { filterTopic = e.target.value; renderQuestionBrowser(); updateNavText(); };
   }
   document.getElementById('diffChips').querySelectorAll('.chip-btn').forEach(b => {
@@ -3076,7 +3117,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   function renderQuestionBrowser() {
     const list = document.getElementById('questionList');
     const items = QUESTIONS.map((q, idx) => ({ q, idx })).filter(({ q }) => inCollection(q));
-    const wrongN = QUESTIONS.filter(q => progress[q.id] && progress[q.id].wrong).length;
+    const wrongN = examQs().filter(q => progress[q.id] && progress[q.id].wrong).length;
     const wrongChip = document.querySelector('#diffChips .chip-btn[data-diff="wrong"]');
     if (wrongChip) wrongChip.textContent = `✗ Wrong (${wrongN})`;
     list.innerHTML = items.map(({ q, idx }) => {
@@ -3543,14 +3584,16 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     setPanHint();
     initTopicDropdown();
     resizeCanvas();
-    await loadNuetQuestions(QUESTIONS); initTopicDropdown();
+    await loadNuetQuestions(QUESTIONS);
+    if (currentExam === 'nuet' && !examQs().length) { currentExam = 'sat'; writeExam(localStorage, 'sat'); } // remembered NUET, but none on this device
+    initTopicDropdown();
     if (!window.supabase && window.__libsReady) await Promise.race([window.__libsReady, new Promise(r => setTimeout(r, 4000))]);
     await initSupabase(true);
     // accounts: pull before the first board opens (bounded), so a new device does not save an empty board over the real one
     accountPulled = bootAccount();
     await Promise.race([accountPulled, new Promise(r => setTimeout(r, 6000))]);
     setTool(settings.defaultTool || 'pen');
-    await switchQuestion(0);
+    await switchQuestion(firstOfExam());
 
     if (startRoom !== 'LOCAL') {
       await joinRoom(startRoom, localStorage.getItem('sat_wb_host_' + startRoom) === clientId);
@@ -3756,13 +3799,14 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   }
   function renderPicker() {
     const tm = $('qpTopics');
-    const topics = [...new Set(QUESTIONS.map(q => q.topic))];
+    const EQ = examQs();
+    const topics = [...new Set(EQ.map(q => q.topic))];
     const base = (q) => (filterDiff === 'all' || q.difficulty === filterDiff) && statusOk(q);
-    tm.innerHTML = [['ALL', 'All topics', QUESTIONS.filter(base).length], ...topics.map(t => [t, t, QUESTIONS.filter(q => q.topic === t && base(q)).length])]
+    tm.innerHTML = [['ALL', 'All topics', EQ.filter(base).length], ...topics.map(t => [t, t, EQ.filter(q => q.topic === t && base(q)).length])]
       .map(([v, l, n]) => `<button data-v="${escHtml(v)}" class="${v === filterTopic ? 'on' : ''}">${escHtml(l)} <small>${n}</small></button>`).join('');
     tm.querySelectorAll('button').forEach(b => b.onclick = () => { filterTopic = b.dataset.v; afterFilter(); });
     segButtons($('qpDiff'), [['all', 'Any level'], ['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']], filterDiff, (v) => { filterDiff = v; afterFilter(); });
-    const wrongN = QUESTIONS.filter(q => progress[q.id] && progress[q.id].wrong).length;
+    const wrongN = EQ.filter(q => progress[q.id] && progress[q.id].wrong).length;
     segButtons($('qpStatus'), [['any', 'Any'], ['new', 'Not tried'], ['wrong', `Wrong (${wrongN})`], ['starred', 'Starred']], filterStatus, (v) => { filterStatus = v; afterFilter(); });
     const col = collectionIdx();
     $('qpJump').placeholder = `Jump to #  ·  1–${col.length}`;
@@ -4343,6 +4387,22 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   }
   window.__tiramisuFeel = true;
 
+  /* ==================== NUET: S1 solving page ==================== */
+  // The page itself is src/desk/solve-math.js. It is handed the board and the answer code; it never reaches for them.
+  const solve = createSolveMath({
+    mount: worldLayer, clockBefore: $('timerBar'), storage: localStorage, cam, screenToWorld,
+    objects: () => objects,
+    removeInk: (keep, undoable) => { if (undoable) pushUndo(); keepObjects(keep); if (undoable) { closeUndo(); renderBoard(); saveWorkspace(); broadcastBoard(); } },
+    setAnswer,
+    recordAnswer: (q, ok, shown) => recordAnswer(q, ok, shown, true), // quiet: no banner, no confetti
+    next: () => stepCollection(1),
+    isStarred: () => !!(progress[currentQ().id] && progress[currentQ().id].starred),
+    toggleStar: () => $('starQuestionBtn').click(),
+    copyFigure: (at) => copyQuestionFigure(at),
+    renderMath, toast,
+  });
+  /* END NUET */
+
   /* ==================== P2 PAUSE MENU ==================== */
   // The menu itself is src/desk/pause.js. Here it only gets handed what it needs
   // from this file; the words call code that already exists.
@@ -4350,6 +4410,12 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     questions: () => QUESTIONS,
     index: () => currentIndex,
     boardCanvas,
+    // The preview draws the objects with renderBoard's own painters into a small canvas.
+    paintBoard: (g, w) => {
+      const f = w / window.innerWidth;
+      g.save(); g.setTransform(f, 0, 0, f, 0, 0); g.translate(cam.x, cam.y); g.scale(cam.z, cam.z);
+      try { renderBoard(g, true); } finally { g.restore(); }
+    },
     logo: document.querySelector('#barTL .logo'),
     renderMath,
     // Same function the Settings button calls.

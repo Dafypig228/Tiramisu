@@ -68,7 +68,7 @@ function isAlreadyLinked(e) {
  */
 export function createAccount(deps) {
   const { getClient, toast, location, history, reinit } = deps;
-  const redirectTo = () => location.origin + location.pathname;
+  const redirectTo = () => { const q = new URLSearchParams(location.search || ''); [...AUTH_PARAMS, 'code'].forEach((k) => q.delete(k)); const qs = q.toString(); return location.origin + location.pathname + (qs ? '?' + qs : ''); };
 
   /** @returns {Promise<{connected:boolean, email:string, anonymous:boolean}>} */
   async function state() {
