@@ -140,6 +140,7 @@ export function createAccount(deps) {
       return;
     }
     const s = await state();
+    if (s.anonymous) { toast('Google sign-in did not finish. Try again.'); return; }
     toast(s.email ? 'Signed in as ' + s.email : 'Signed in');
   }
 

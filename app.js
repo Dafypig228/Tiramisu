@@ -292,7 +292,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     const url = new URL(location.href);
     if (code === 'LOCAL') url.searchParams.delete('room');
     else url.searchParams.set('room', code);
-    history.replaceState({}, '', url.pathname + url.search);
+    history.replaceState({}, '', url.pathname + url.search + url.hash);
     document.getElementById('roomBadgeText').textContent = code === 'LOCAL' ? 'Invite to room' : `Room ${code}`;
     renderSavedRooms();
   }
@@ -3514,7 +3514,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
         const dec = JSON.parse(atob(cfgParam));
         if (dec.u && dec.k) {
           settings.sbUrl = dec.u; settings.sbKey = dec.k; saveSettings();
-          const cleanUrl = location.pathname + (params.get('room') ? `?room=${params.get('room')}` : '');
+          const cleanUrl = location.pathname + (params.get('room') ? `?room=${params.get('room')}` : '') + location.hash;
           history.replaceState({}, '', cleanUrl);
         }
       } catch {}

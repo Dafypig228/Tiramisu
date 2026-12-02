@@ -314,6 +314,10 @@ await test('auth return: parse, clean, fall back when the Google account already
   assert.deepEqual(calls.map((x) => x[0]), ['oauth']);
   assert.equal(urls.at(-1), '/satwhiteboard/?room=ABC');
   assert.ok(toasts.some((m) => /already has a Tiramisu account/.test(m)));
+  // 3. tokens came back but the client is still anonymous: do not claim success
+  toasts.length = 0;
+  await acc.finishReturn({ error: '', code: '', description: '', tokens: true });
+  assert.deepEqual(toasts, ['Google sign-in did not finish. Try again.']);
   // sign-out is this device only
   calls.length = 0; await acc.signOut(); assert.deepEqual(calls[0], ['out', { scope: 'local' }]);
   // no client: says so, does not throw
