@@ -14,6 +14,7 @@ import { trySnap } from './src/desk/snap.js';
 import { drawMark, drawPoly, drawStamp } from './src/desk/strokes.js';
 import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
+import { createPause } from './src/desk/pause.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from './src/world/nuet.js';
 // accounts + sync (new behaviour lives in core/; app.js only wires it)
 import * as changes from './src/core/changes.js';
@@ -4341,5 +4342,50 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     here.forEach(c => avSeen.add(c));
   }
   window.__tiramisuFeel = true;
+
+  /* ==================== P2 PAUSE MENU ==================== */
+  // The menu itself is src/desk/pause.js. Here it only gets handed what it needs
+  // from this file; the words call code that already exists.
+  const pause = createPause({
+    questions: () => QUESTIONS,
+    index: () => currentIndex,
+    boardCanvas,
+    logo: document.querySelector('#barTL .logo'),
+    renderMath,
+    // Same function the Settings button calls.
+    openSettings: () => openSettings('inks'),
+    // Same flow as the "Add NUET questions" menu item.
+    openAddNuet: () => $('openNuetBtn').click(),
+    // Same switch the question list uses. A filter that hides the target is cleared first.
+    goTo: (idx) => {
+      if (!inCollection(QUESTIONS[idx])) {
+        filterTopic = 'ALL'; filterDiff = 'all'; filterStatus = 'any';
+        const sel = $('topicSelect'); if (sel) sel.value = 'ALL';
+        document.querySelectorAll('#diffChips .chip-btn').forEach(b => b.classList.toggle('active', b.dataset.diff === 'all'));
+      }
+      return switchQuestion(idx);
+    },
+    settingsRows: () => [
+      { n: 'Scribble erase', on: !!settings.scribbleErase },
+      { n: 'Tap to undo', on: !!settings.tapUndo },
+      { n: 'Timer sound', on: !!settings.timerSound },
+    ],
+    settingsInfo: () => ({ tabs: Object.values(TAB_TITLES).join(', ').toLowerCase(), react: String(settings.keybinds.react).replace(/^(Key|Digit)/, '') }),
+    // Escape belongs to whatever is open already. Menus and popups close here;
+    // anything else that is open (the other handlers close them) just blocks P2.
+    claimEsc: () => {
+      const menus = ['moreMenu', 'personMenu', 'timerPop', 'shapesMenu'].filter(id => { const m = document.getElementById(id); return m && m.classList.contains('show'); });
+      if (menus.length) { closeMenus(); const sm = document.getElementById('shapesMenu'); if (sm) sm.classList.remove('show'); return true; }
+      if (listeningKeybind || activeWin || selectedId || multiSel.length) return true;
+      if (document.activeElement === textBox || picker.classList.contains('show')) return true;
+      if (document.querySelector('.modal-backdrop.show, .nuet-back.show, #keysHelp.show')) return true;
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'SELECT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable ||
+          (ae.closest && ae.closest('.board-widget, .dcg-container, .side-drawer, .modal')))) return true;
+      return false;
+    },
+  });
+  pause.install();
+  /* END P2 */
 
   })();

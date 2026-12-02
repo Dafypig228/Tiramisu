@@ -18,6 +18,8 @@
  * runs unchanged in Node against a fake server (tools/sync_test.mjs).
  *
  * Choices, in plain words:
+ *   - A pull that replaces a different local board first keeps the old one under
+ *     the local-only key `bak:<key>` (one version, never sent).
  *   - Anonymous sessions PUSH (harmless, and the data is already under the id
  *     that sign-in will keep) but never PULL boards or photos. Only a signed-in
  *     Google account pulls.
@@ -34,6 +36,7 @@ const BUCKET = 'user-files';
 const UID_KEY = 'tira_sync_uid';
 const CURSOR_KEY = 'tira_sync_cursor_';   // + uid -> { kv, nuet } server updated_at
 const HASH_KEY = 'tira_sync_hash_';        // + uid -> { "kv:key": { h, t } } content last in step with that account
+const BAK = 'bak:';   // local-only copy of a board a pull replaced; never queued, never sent
 const PAGE = 500;
 const BATCH = 20;
 
@@ -135,6 +138,7 @@ export function createSync(deps) {
   let chain = Promise.resolve();
   let ready = false;
   let lastPull = 0;
+  let blocked = false;   // a switch to another account is not finished: send nothing
   const seq = (fn) => { const p = chain.then(fn, fn); chain = p.then(() => {}, () => {}); return p; };
 
   const rd = (k, d) => { try { return JSON.parse(store.getItem(k) || '') || d; } catch { return d; } };
@@ -151,13 +155,14 @@ export function createSync(deps) {
     let sent = 0, failed = 0;
     try {
       const a = await getSession();
-      if (!a) return { sent, failed };
+      if (!a || blocked) return { sent, failed };
       const { client, uid } = a;
       const pend = changes.pendingChanges();
       const kvs = [], nus = [];
 
       for (const c of pend) {
         if (c.kind === 'kv') {
+          if (c.key.startsWith(BAK)) { changes.clearChange('kv', c.key, c.t); continue; }
           const value = await kv.get(c.key);
           if (value == null) { changes.clearChange('kv', c.key, c.t); continue; }
           const h = fingerprint(JSON.stringify(value));
@@ -235,47 +240,74 @@ export function createSync(deps) {
     try {
       const a = await getSession();
       if (!a || a.anonymous) return applied;
-      lastPull = Date.now();
-      const cur = rd(CURSOR_KEY + a.uid, {});
-      const save = (table, v) => { cur[table] = v; wr(CURSOR_KEY + a.uid, cur); };
-
-      await pullTable(a.client, 'user_kv', cur.kv, save, async (row) => {
-        if (row.deleted || (row.client_t || 0) <= changes.stampOf('kv', row.key)) return;
-        await changes.withoutMarking(() => kv.set(row.key, row.value));
-        changes.setStamp('kv', row.key, row.client_t);
-        // The hash of what is now stored here, read back, so the next identical
-        // re-save of this board is recognised as "no change".
-        const back = await kv.get(row.key);
-        if (back != null) setHash(a.uid, 'kv', row.key, fingerprint(JSON.stringify(back)), row.client_t);
-        applied.kv.push(row.key);
-      });
-
-      await pullTable(a.client, 'user_nuet', cur.nuet, save, async (row) => {
-        if ((row.client_t || 0) <= changes.stampOf('nuet', row.id)) return;
-        if (row.deleted) {
-          await changes.withoutMarking(() => nuet.del(row.id));
-        } else {
-          const have = await nuet.get(row.id);
-          let img = have && have.img;
-          if (!img && row.photo_path) {
-            const { data, error } = await a.client.storage.from(BUCKET).download(row.photo_path);
-            if (error || !data) throw error || new Error('no photo');
-            img = await blobToDataUrl(data);
-          }
-          await changes.withoutMarking(() => nuet.put({ ...(row.data || {}), id: row.id, img }));
-        }
-        changes.setStamp('nuet', row.id, row.client_t);
-        applied.nuet.push(row.id);
-      });
-
-      applied.profile = await pullProfile(a);
+      await pullCore(a, applied, null);
     } catch (e) {
       warn('pull', e && e.message || e);
     }
+    notifyApplied(applied);
+    return applied;
+  }
+
+  function notifyApplied(applied) {
     if (applied.kv.length || applied.nuet.length || applied.profile) {
       try { onApplied && onApplied(applied); } catch (e) { warn('onApplied', e && e.message || e); }
     }
-    return applied;
+  }
+
+  /**
+   * One pull. Throws on a failure. `sw` is set while joining an account:
+   * { kv:Set, nuet:Set } collects every key the server has, the cursor is ignored
+   * (full pull) and the server's copy wins over a local one whatever the stamps
+   * say, since those stamps come from another account.
+   */
+  async function pullCore(a, applied, sw) {
+    lastPull = Date.now();
+    const cur = sw ? {} : rd(CURSOR_KEY + a.uid, {});
+    const save = (table, v) => { cur[table] = v; wr(CURSOR_KEY + a.uid, cur); };
+
+    await pullTable(a.client, 'user_kv', cur.kv, save, async (row) => {
+      if (typeof row.key !== 'string' || row.key.startsWith(BAK)) return;
+      if (sw) sw.kv.add(row.key);
+      if (row.deleted) return;
+      if (!sw && (row.client_t || 0) <= changes.stampOf('kv', row.key)) return;
+      const have = await kv.get(row.key);
+      const same = have != null && JSON.stringify(have) === JSON.stringify(row.value);
+      if (!same) {
+        // Safety net: one previous version, kept here only.
+        if (have != null) await changes.withoutMarking(() => kv.set(BAK + row.key, have));
+        await changes.withoutMarking(() => kv.set(row.key, row.value));
+      }
+      changes.setStamp('kv', row.key, row.client_t);
+      if (sw) changes.clearChange('kv', row.key, Infinity);
+      // The hash of what is now stored here, read back, so the next identical
+      // re-save of this board is recognised as "no change".
+      const back = await kv.get(row.key);
+      if (back != null) setHash(a.uid, 'kv', row.key, fingerprint(JSON.stringify(back)), row.client_t);
+      if (!same) applied.kv.push(row.key);
+    });
+
+    await pullTable(a.client, 'user_nuet', cur.nuet, save, async (row) => {
+      if (sw) sw.nuet.add(row.id);
+      else if ((row.client_t || 0) <= changes.stampOf('nuet', row.id)) return;
+      if (row.deleted) {
+        if (sw) return;   // the server's copy is a deletion; this device's record is left alone
+        await changes.withoutMarking(() => nuet.del(row.id));
+      } else {
+        const have = await nuet.get(row.id);
+        let img = have && have.img;
+        if (!img && row.photo_path) {
+          const { data, error } = await a.client.storage.from(BUCKET).download(row.photo_path);
+          if (error || !data) throw error || new Error('no photo');
+          img = await blobToDataUrl(data);
+        }
+        await changes.withoutMarking(() => nuet.put({ ...(row.data || {}), id: row.id, img }));
+        if (sw) changes.clearChange('nuet', row.id, Infinity);
+      }
+      changes.setStamp('nuet', row.id, row.client_t);
+      applied.nuet.push(row.id);
+    });
+
+    applied.profile = await pullProfile(a);
   }
 
   // Oldest first, resuming at the saved server time. `gte`, not `gt`: one batch
@@ -325,23 +357,40 @@ export function createSync(deps) {
 
   /**
    * Call after the Supabase session is known (boot, sign-in, sign-out).
-   * A different user id than last time means this device's data has to reach
-   * the new account, so everything on it is queued. Then: send, fetch.
+   * A different user id than last time means this device joins another account:
+   * fetch everything it has first (its copy wins), then queue and send only what
+   * it lacks. If the fetch fails, nothing is sent and the switch is retried.
    */
   function onSession() {
     return seq(async () => {
       let a = null;
       try { a = await getSession(); } catch (e) { warn('session', e && e.message || e); }
       if (!a) return;
-      try {
-        if (store.getItem(UID_KEY) !== a.uid) {
+      if (store.getItem(UID_KEY) !== a.uid) {
+        // Joining an account (sign-in, or sign-out to a fresh anonymous user).
+        // The account's data comes first and wins; only what it does not have
+        // is sent. A failed pull sends nothing and is retried next time.
+        blocked = true; ready = false;
+        const sw = { kv: new Set(), nuet: new Set() };
+        const applied = { kv: [], nuet: [], profile: false };
+        try {
+          await pullCore(a, applied, sw);
+        } catch (e) { warn('switch pull', e && e.message || e); return; }
+        try {
+          // Entries queued under the previous account mean nothing here.
+          for (const c of changes.pendingChanges()) changes.clearChange(c.kind, c.key, Infinity);
           const list = [];
-          for (const k of await kv.keys()) list.push({ kind: 'kv', key: k });
-          for (const r of await nuet.all()) if (r && r.id) list.push({ kind: 'nuet', key: r.id });
+          for (const k of await kv.keys()) if (!k.startsWith(BAK) && !sw.kv.has(k)) list.push({ kind: 'kv', key: k });
+          for (const r of await nuet.all()) if (r && r.id && !sw.nuet.has(r.id)) list.push({ kind: 'nuet', key: r.id });
           changes.markAllDirty(list);
           store.setItem(UID_KEY, a.uid);
-        }
-      } catch (e) { warn('queue all', e && e.message || e); }
+        } catch (e) { warn('queue missing', e && e.message || e); return; }
+        blocked = false;
+        notifyApplied(applied);
+        ready = true;
+        await pushNow();
+        return;
+      }
       ready = true;
       await pushNow();
       await pullNow();

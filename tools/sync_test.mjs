@@ -325,4 +325,81 @@ await test('auth return: parse, clean, fall back when the Google account already
   await acc.signIn(); assert.equal(toasts.length, 1);
 });
 
+await test('joining an account that has data: the account wins, local-only boards are copied up', async () => {
+  const S = makeServer();
+  const A = await makeDevice('a12', S, 'acct', false), B = await makeDevice('b12', S, 'anon-b', true);
+  await A.write('K', { from: 'account', objects: [1] });
+  await run(A, () => A.sync.push());
+  const serverK = structuredClone(S.tables.user_kv.find((r) => r.key === 'K'));
+  await B.write('K', { from: 'B', objects: [9, 9] }); await B.write('L', { only: 'B' });   // weeks of drawing, edited before sign-in
+  B.uid = 'acct'; B.anonymous = false;
+  S.onUpsert = (t, rows) => { S.sent = (S.sent || []).concat(rows.map((r) => r.key)); };
+  await run(B, () => B.sync.onSession());
+  S.onUpsert = null;
+  assert.deepEqual(B.kv.get('K'), { from: 'account', objects: [1] });
+  assert.deepEqual(S.tables.user_kv.find((r) => r.key === 'K'), serverK, 'server K untouched');
+  assert.deepEqual(B.kv.get('bak:K'), { from: 'B', objects: [9, 9] });
+  assert.deepEqual(S.tables.user_kv.find((r) => r.key === 'L').value, { only: 'B' });
+  assert.deepEqual(S.sent, ['L'], 'nothing pushed for K');
+  assert.equal(await stamp(B, 'K'), serverK.client_t, 'server stamp adopted');
+  assert.equal(B.ls.get('tira_sync_uid'), 'acct');
+  assert.equal((await run(B, () => B.changes.pendingChanges())).length, 0);
+  // an edit after the switch is the only thing that sends K again
+  await B.write('K', { from: 'B', edited: 1 }); await run(B, () => B.sync.push());
+  assert.deepEqual(S.tables.user_kv.find((r) => r.key === 'K').value, { from: 'B', edited: 1 });
+});
+
+await test('sign-out to a fresh anonymous user with an empty server copies everything up', async () => {
+  const S = makeServer(), A = await makeDevice('a13', S, 'acct', false);
+  A.kv.set('K', { v: 1 }); A.kv.set('bak:K', { v: 0 });
+  A.nu.set('nuet_9', { id: 'nuet_9', n: 1, img: 'data:image/jpeg;base64,/9j/AA==' });
+  A.ls.set('tira_sync_uid', 'acct');
+  A.uid = 'fresh'; A.anonymous = true;
+  await run(A, () => A.sync.onSession());
+  assert.deepEqual(S.tables.user_kv.filter((r) => r.user_id === 'fresh').map((r) => r.key), ['K'], 'bak: is not listed');
+  assert.equal(S.tables.user_nuet.filter((r) => r.user_id === 'fresh').length, 1);
+  assert.equal(A.ls.get('tira_sync_uid'), 'fresh');
+});
+
+await test('pull fails during a switch: nothing pushed, uid not recorded, next onSession completes it', async () => {
+  const S = makeServer();
+  const A = await makeDevice('a14', S, 'acct', false), B = await makeDevice('b14', S, 'anon-b', true);
+  await A.write('K', { from: 'account' }); await run(A, () => A.sync.push());
+  await B.write('K', { from: 'B' }); await B.write('L', 1);
+  B.uid = 'acct'; B.anonymous = false;
+  const sel = S.client; let broken = true;
+  S.client = (uid, an) => { const c = sel(uid, an); const f = c.from; c.from = (t) => { if (broken) throw new Error('offline'); return f(t); }; return c; };
+  const n = S.upserts;
+  await run(B, () => B.sync.onSession());
+  assert.equal(S.upserts, n, 'nothing pushed');
+  await run(B, () => B.sync.push());
+  assert.equal(S.upserts, n, 'not even an explicit push goes out mid-switch');
+  assert.equal(B.ls.get('tira_sync_uid') ?? null, null);
+  assert.deepEqual(B.kv.get('K'), { from: 'B' });
+  broken = false;
+  await run(B, () => B.sync.onSession());
+  assert.equal(B.ls.get('tira_sync_uid'), 'acct');
+  assert.deepEqual(B.kv.get('K'), { from: 'account' });
+  assert.deepEqual(S.tables.user_kv.find((r) => r.key === 'K').value, { from: 'account' });
+  assert.ok(S.tables.user_kv.some((r) => r.key === 'L'));
+});
+
+await test('normal pull over a different local value keeps bak:<key>; bak: keys are never pushed', async () => {
+  const S = makeServer();
+  const A = await makeDevice('a15', S, 'u1', false), B = await makeDevice('b15', S, 'u1', false);
+  await A.write('X', { v: 'new' }); await run(A, () => A.sync.push());
+  B.kv.set('X', { v: 'old' }); await B.as(async () => B.changes.setStamp('kv', 'X', 1));
+  await run(B, () => B.sync.pull());
+  assert.deepEqual(B.kv.get('X'), { v: 'new' });
+  assert.deepEqual(B.kv.get('bak:X'), { v: 'old' });
+  assert.equal((await run(B, () => B.changes.pendingChanges())).length, 0);
+  // even if a bak: key is somehow queued, it is dropped, not sent
+  await B.as(async () => B.changes.markDirty('kv', 'bak:X'));
+  const n = S.upserts; await run(B, () => B.sync.push());
+  assert.equal(S.upserts, n);
+  assert.ok(!S.tables.user_kv.some((r) => r.key.startsWith('bak:')));
+  assert.equal((await run(B, () => B.changes.pendingChanges())).length, 0);
+});
+
+
 console.log(process.exitCode ? '\nFAILED' : `\nall ${passed} passed`);
