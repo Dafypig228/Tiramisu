@@ -50,6 +50,7 @@ export function textHtml(text, tables = []) {
 const P = '<p style="margin:0 0 .6em">';
 
 import { paperShortOf, paperYear } from './picker.js';
+import { MATH_UNCERTAIN } from './pdf.js';
 import { PARSER_VERSION } from './records.js';
 
 /**
@@ -76,6 +77,23 @@ export function worldToQ(rec, recs) {
       : oi ? `${t || '(picture)'}` : t;
   }
   const figs = (p.figures || []).map(img).filter(Boolean);
+  // math that the reader could not place with confidence: the card shows the picture of the question, as it does for a photo
+  const crops = (p.crops || []).map(img);
+  const picture = (p.flags || []).includes(MATH_UNCERTAIN) && crops.length && crops.every(Boolean);
+  if (picture) {
+    const letters = Object.keys(p.options || {});
+    return {
+      id: rec.id, topic: 'NUET \u00b7 ' + (p.skill === 'CT' ? 'Critical thinking' : 'Problem solving'), difficulty: '', num: `${short} \u00b7 Q${p.n}`,
+      paper: rec.origin.source, paperShort: short, year: src ? paperYear(src.props.name, src.props.pdf_year) : null, qn: p.n,
+      search: [p.text, ...Object.values(p.options || {})].join(' ').toLowerCase(),
+      prompt: '', photo: true, world: true, exam: 'nuet', type: 'mcq',
+      choices: Object.fromEntries((letters.length ? letters : ['A', 'B', 'C', 'D', 'E']).map((L) => [L, ''])),
+      answer: p.answer || '', formulas: [],
+      diagramHtml: crops.map((s) => `<img class="nuet-photo" src="${s}" alt="Question ${p.n}" draggable="false">`).join(''),
+      skill: p.skill, ctype: p.ctype || null, source: rec.origin.source, flags: p.flags || [],
+      reread: !!src && (src.props.parser || 0) < PARSER_VERSION,
+    };
+  }
   return {
     id: rec.id,
     topic: 'NUET · ' + (p.skill === 'CT' ? 'Critical thinking' : 'Problem solving'),

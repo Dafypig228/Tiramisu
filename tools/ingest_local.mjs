@@ -1,6 +1,7 @@
 // tools/ingest_local.mjs — runs the PDF ingest on his real papers. LOCAL ONLY.
 //
-//   node tools/ingest_local.mjs            both TSA papers in the repo folder
+//   node tools/ingest_local.mjs            the TSA papers and the 2026_NUET_* files in the repo folder
+//                                          (an answer-key PDF is matched to its paper and the match is reported)
 //   node tools/ingest_local.mjs file.pdf   any other file(s)
 //   node tools/ingest_local.mjs --dump 14  also print question 14 of every file
 //
@@ -30,7 +31,7 @@ const pdfjsPath = CANDIDATES.find((p) => fs.existsSync(p));
 const args = process.argv.slice(2);
 const dumpAt = args.includes('--dump') ? Number(args[args.indexOf('--dump') + 1]) : null;
 let files = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1] === '--dump'));
-if (!files.length) files = fs.readdirSync(root).filter((f) => /^TSA_.*\.pdf$/i.test(f)).map((f) => path.join(root, f));
+if (!files.length) files = fs.readdirSync(root).filter((f) => /^(TSA_|2026_NUET).*\.pdf$/i.test(f)).map((f) => path.join(root, f));
 files = files.filter((f) => fs.existsSync(f));
 
 if (!pdfjsPath) { console.log('ingest_local: SKIP (no pdf.js for Node: npm i pdfjs-dist outside the repo, set PDFJS_NODE to legacy/build/pdf.mjs)'); process.exit(0); }
@@ -40,6 +41,9 @@ const lib = await import(pathToFileURL(pdfjsPath).href);
 const { extractPages } = await import('../src/world/ingest/extract.js');
 const { parsePaper } = await import('../src/world/ingest/pdf.js');
 const { buildPaper } = await import('../src/world/ingest/records.js');
+const { MATH_UNCERTAIN } = await import('../src/world/ingest/pdf.js');
+const keysMod = await import('../src/world/ingest/keys.js');
+const readPaper = [], readKeys = [];
 
 let bad = 0;
 for (const file of files) {
@@ -53,6 +57,13 @@ for (const file of files) {
   const paper = buildPaper(parsed, { sha256: sha, name: path.basename(file), pages: doc.numPages });
   const t2 = Date.now();
   if (parsed.refused) { console.log(`\n== ${path.basename(file)}: REFUSED: ${parsed.refused}`); bad++; continue; }
+  if (parsed.kind === 'key') {
+    const rec = keysMod.buildKeyRecord(parsed, { sha256: sha, name: path.basename(file), pages: doc.numPages });
+    console.log(`\n== ${path.basename(file)}  (${doc.numPages} pages): ANSWER KEY, not a paper`);
+    console.log(`label: ${rec.props.label}   answers: ${rec.props.count}   located on the page: ${Object.keys(rec.props.where).length}   letters: ${[...new Set(Object.values(rec.props.answers))].sort().join('')}`);
+    readKeys.push(rec);
+    continue;
+  }
   const qs = parsed.questions;
   const count = (f) => qs.filter(f).length;
   const flagged = qs.filter((q) => q.flags.length);
@@ -62,6 +73,9 @@ for (const file of files) {
   console.log(`questions found: ${qs.length} / ${parsed.expected}   missing: ${parsed.missing.join(',') || 'none'}`);
   console.log(`answers matched: ${count((q) => q.answer)} / ${parsed.expected}   key entries: ${Object.keys(parsed.answers).length}`);
   console.log(`CT ${count((q) => q.skill === 'CT')} / PS ${count((q) => q.skill === 'PS')}   CT with an argument split off: ${count((q) => q.skill === 'CT' && q.stimulus)}`);
+  const optCounts = {};
+  qs.forEach((q) => { const k = Object.keys(q.options).length; optCounts[k] = (optCounts[k] || 0) + 1; });
+  console.log(`options per question: ${Object.entries(optCounts).map(([k, n]) => `${n}x${k}`).join(', ')}   all options found: ${count((q) => Object.keys(q.options).length >= 2 && Object.values(q.options).every((v) => v) )}`);
   console.log(`options: all five ${count((q) => Object.keys(q.options).length === 5)}, picture options ${count((q) => Object.keys(q.optionImages).length)} questions (${qs.reduce((a, q) => a + Object.keys(q.optionImages).length, 0)} crops)`);
   console.log(`tables: ${qs.reduce((a, q) => a + q.tables.length, 0)} in ${count((q) => q.tables.length)} questions   figures: ${qs.reduce((a, q) => a + q.figures.length, 0)} in ${count((q) => q.figures.length)} questions`);
   console.log(`spanning pages: ${count((q) => q.pages.length > 1)}   flagged: ${flagged.length}   paper flags: ${parsed.flags.length}`);
@@ -73,11 +87,21 @@ for (const file of files) {
     const q = qs.find((x) => x.n === n);
     if (!q) { failures.push(`Q${n}: not found`); continue; }
     if (!q.answer) failures.push(`Q${n}: no answer`);
-    if (Object.keys(q.options).length !== 5) failures.push(`Q${n}: ${Object.keys(q.options).length} options`);
+    if (Object.keys(q.options).length < 2) failures.push(`Q${n}: ${Object.keys(q.options).length} options`);
     if (!q.text && !Object.keys(q.optionImages).length) failures.push(`Q${n}: no question text`);
     for (const [L, v] of Object.entries(q.options)) if (!v && !q.optionImages[L]) failures.push(`Q${n}: option ${L} is empty`);
   }
-  failures.push(...parsed.flags);
+  failures.push(...parsed.flags.filter((x) => !/no answer key found in the file/.test(x) || parsed.questions.some((q) => q.answer)));
+  // maths: which questions have a stacked fraction or a radical, and was each read with confidence
+  const mathQs = qs.filter((q) => /\\frac|\\sqrt/.test([q.text, q.stimulus || '', ...Object.values(q.options)].join(' ')));
+  if (mathQs.length) {
+    console.log(`maths: ${parsed.mathStats.fractions} fractions, ${parsed.mathStats.radicals} radicals read; ${mathQs.length} questions have them, ${mathQs.filter((q) => q.flags.includes(MATH_UNCERTAIN)).length} of those flagged "${MATH_UNCERTAIN}"`);
+    const fr = mathQs.filter((q) => /\\frac/.test([q.text, q.stimulus || '', ...Object.values(q.options)].join(' ')));
+    console.log(`  with a fraction: ${fr.map((q) => 'Q' + q.n + (q.flags.includes(MATH_UNCERTAIN) ? ' (flagged: shows its picture)' : ' (reconstructed)')).join(', ') || 'none'}`);
+    const ra = mathQs.filter((q) => /\\sqrt/.test([q.text, q.stimulus || '', ...Object.values(q.options)].join(' ')));
+    console.log(`  with a radical:  ${ra.map((q) => 'Q' + q.n).join(', ') || 'none'}`);
+  }
+  readPaper.push({ file, sha, parsed, paper });
   console.log(`failures (${failures.length}):`);
   failures.forEach((f) => console.log('  ' + f));
   console.log('flags by question:');
@@ -92,5 +116,25 @@ for (const file of files) {
     if (q) console.log('\n--- Q' + q.n + ' ---\n' + JSON.stringify({ ...q, place: undefined }, null, 1));
   }
   if (failures.length || probs.length || qs.length !== parsed.expected) bad++;
+}
+// answer keys: which paper is each one for
+for (const key of readKeys) {
+  const papers = readPaper.filter((p) => p.parsed.questions.length && p.parsed.questions.some((q) => !q.answer))
+    .map((p) => ({ id: p.paper.sourceId, name: path.basename(p.file), label: p.paper.summary.label, nums: p.parsed.questions.map((q) => q.n), p }));
+  const same = new Set(papers.map((p) => p.id));         // dropped in the same run
+  const pick = keysMod.pickPaper({ name: key.props.name, nums: keysMod.keyNums(key) }, papers, same);
+  console.log(`\nanswer key ${key.props.name}: ${pick.attach ? 'attaches to ' + pick.attach.name : pick.ask ? 'fits several: ' + pick.ask.map((p) => p.name).join(', ') + ' (he would be asked)' : 'fits no paper here (kept waiting)'}`);
+  if (pick.attach) {
+    const recs = pick.attach.p.paper.records;
+    const r = keysMod.applyKey(recs, key);
+    const sample = recs.find((x) => x.kind === 'question' && x.props.answer_at);
+    console.log(`  answers attached: ${r.matched} / ${r.total}   with their place on the key page: ${recs.filter((x) => x.kind === 'question' && x.props.answer_at).length}`);
+    const wrong = recs.filter((x) => x.kind === 'question' && x.props.flags.some((f) => /^the key says/.test(f)));
+    console.log(`  answers that are not one of the options found: ${wrong.length}${wrong.length ? ' (' + wrong.map((x) => 'Q' + x.props.n).join(', ') + ')' : ''}`);
+    console.log(`  the paper's source records: answers_from ${JSON.stringify(recs.find((x) => x.kind === 'source').props.answers_from)}`);
+    const s = pick.attach.p.paper.summary; s.answers = r.matched; s.answersFrom = { name: key.props.name, matched: r.matched, total: r.total };
+    const { summaryLine } = await import('../src/world/ingest/records.js');
+    console.log('  summary: ' + summaryLine(s));
+  }
 }
 process.exit(0);

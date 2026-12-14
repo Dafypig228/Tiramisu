@@ -33,8 +33,12 @@
  */
 
 import { decodeFonts, dropRunning } from './decode.js';
+import { assemble, findScripts, restructureMath, splitAtChar } from './mathlayout.js';
 
-const OPT_LETTERS = ['A', 'B', 'C', 'D', 'E'];
+/** The flag a question gets when a stacked fraction or a radical could not be read with confidence. The card then shows its picture. */
+export const MATH_UNCERTAIN = 'math layout uncertain';
+
+const OPT_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -54,13 +58,13 @@ const clean = (s) => String(s).replace(/[   ]/g, ' ').replace(/\$/g, '\\$')
 
 /* ------------------------------------------------------------------ furniture */
 
-const FURNITURE = /©|UCLES|\[?\s*Turn over|BLANK PAGE|END OF TEST|^PV\d+$/i;
+const FURNITURE = /©|UCLES|\[?\s*Turn over|BLANK PAGE|END OF (THE )?(TEST|PAPER|EXAM)|^PV\d+$/i;
 
 /** Page number, copyright, "[Turn over", "BLANK PAGE": not part of any question. */
 function isFurniture(it, page) {
   if (FURNITURE.test(it.s.trim())) return true;
   const band = it.y1 < page.h * 0.075 || it.y1 > page.h * 0.925;
-  return band && /^\d{1,3}$/.test(it.s.trim()) && cx(it) > page.w * 0.3 && cx(it) < page.w * 0.7; // a page number is centred; a question number sits at the left margin, even near the top
+  return band && /^\d{1,3}$/.test(it.s.trim()) && cx(it) > page.w * 0.3; // a page number is centred or at the right; a question number sits at the left margin, even near the top
 }
 
 function usableItems(page) {
@@ -71,8 +75,10 @@ function usableGraphics(page) {
   const out = { lines: [], shapes: [] };
   const ok = (b) => cy(b) > page.h * 0.06 && cy(b) < page.h * 0.94 && !((b.x1 - b.x0) > page.w * 0.9 && (b.y1 - b.y0) > page.h * 0.9);
   for (const l of page.lines || []) if (ok(l)) out.lines.push(l);
+  const furn = page.items.filter((it) => isFurniture(it, page));
   for (const s of page.shapes || []) {
     if ((s.x1 - s.x0) < 1.2 && (s.y1 - s.y0) < 1.2) continue;
+    if (furn.some((it) => cx(it) >= s.x0 - 2 && cx(it) <= s.x1 + 2 && cy(it) >= s.y0 - 2 && cy(it) <= s.y1 + 2)) continue;   // the box round "END OF THE TEST"
     if (ok(s)) out.shapes.push(s);
   }
   // A thin filled rectangle is a ruling line, whoever drew it.
@@ -125,8 +131,10 @@ function bodyLeft(page) {
  * @returns {{x0:number,y0:number,x1:number,y1:number,fs:number,text:string}[]} top to bottom
  */
 export function buildLines(items, body) {
-  const mains = items.filter((i) => !i.rot && i.fs >= body * 0.85).sort((a, b) => a.y1 - b.y1 || a.x0 - b.x0);
-  const smalls = items.filter((i) => !i.rot && i.fs < body * 0.85).sort((a, b) => a.x0 - b.x0);
+  const scripts = findScripts(items);          // runs close to full size that are still a script (a raised "9" next to "10")
+  const isSmall = (i) => i.fs < body * 0.85 || scripts.has(i);
+  const mains = items.filter((i) => !i.rot && !isSmall(i)).sort((a, b) => a.y1 - b.y1 || a.x0 - b.x0);
+  const smalls = items.filter((i) => !i.rot && isSmall(i)).sort((a, b) => a.x0 - b.x0);
   const rots = items.filter((i) => i.rot);
   const lines = [];
   for (const it of mains) {
@@ -141,7 +149,7 @@ export function buildLines(items, body) {
     }
     if (host) {
       const shift = host.y1 - sm.y1;
-      host.items.push({ ...sm, tag: shift > body * 0.2 ? 'sup' : shift < -body * 0.15 ? 'sub' : null });
+      host.items.push({ ...sm, tag: scripts.get(sm) || (shift > body * 0.2 ? 'sup' : shift < -body * 0.15 ? 'sub' : null) });
     } else {
       const ln = lines.find((l) => Math.abs(l.y1 - sm.y1) <= body * 0.45);
       if (ln) ln.items.push(sm); else lines.push({ y1: sm.y1, items: [sm] });
@@ -150,26 +158,12 @@ export function buildLines(items, body) {
   for (const r of rots) lines.push({ y1: r.y1, items: [r] });
   const out = lines.map((l) => {
     const its = l.items.sort((a, b) => a.x0 - b.x0);
-    let text = '', prev = null, tagOpen = null;
-    const closeTag = () => { if (tagOpen) { text += '}$'; tagOpen = null; } };
-    for (const it of its) {
-      const s = clean(it.s);
-      const gap = prev ? it.x0 - prev.x1 : 0;
-      const tag = it.tag || null;
-      if (tag) {
-        if (tagOpen !== tag) { closeTag(); text += `$${tag === 'sup' ? '^' : '_'}{`; tagOpen = tag; }
-        text += s.trim();
-        if (/\s$/.test(s)) { closeTag(); text += ' '; }
-      } else {
-        closeTag();
-        if (prev && gap > it.fs * 0.2 && !/\s$/.test(text) && !/^\s/.test(s)) text += ' ';
-        text += s;
-      }
-      prev = it;
-    }
-    closeTag();
-    const box = union(its);
-    return { x0: box.x0, y0: box.y0, x1: box.x1, y1: l.y1, fs: median(its.map((i) => i.fs)), text: text.replace(/\s+/g, ' ').trim() };
+    const text = assemble(its);
+    const box = union(its.map((i) => (i.ext ? { x0: i.x0, x1: i.x1, y0: i.ext.y0, y1: i.ext.y1 } : i)));
+    // how far a stacked fraction or a radical reaches above and below its line
+    const reachUp = Math.max(0, ...its.filter((i) => i.ext).map((i) => (l.y1 - body * 0.85) - i.ext.y0));
+    const reachDown = Math.max(0, ...its.filter((i) => i.ext).map((i) => i.ext.y1 - l.y1));
+    return { x0: box.x0, y0: box.y0, x1: box.x1, y1: l.y1, fs: median(its.map((i) => i.fs)), reachUp, reachDown, text: text.replace(/\s+/g, ' ').trim() };
   });
   return out.filter((l) => l.text !== '').sort((a, b) => a.y1 - b.y1 || a.x0 - b.x0);
 }
@@ -177,6 +171,7 @@ export function buildLines(items, body) {
 /** Lines to paragraphs: a gap well over the usual line step starts a new one. */
 function paragraphs(lines, body) {
   if (!lines.length) return [];
+  const gapOf = (i) => lines[i].y1 - lines[i - 1].y1 - (lines[i].reachUp || 0) - (lines[i - 1].reachDown || 0);   // a tall fraction is not an empty line
   const diffs = [];
   for (let i = 1; i < lines.length; i++) {
     const d = lines[i].y1 - lines[i - 1].y1;
@@ -185,7 +180,7 @@ function paragraphs(lines, body) {
   const step = diffs.length ? median(diffs) : body * 1.2;
   const out = [{ lines: [lines[0]] }];
   for (let i = 1; i < lines.length; i++) {
-    const d = lines[i].y1 - lines[i - 1].y1;
+    const d = gapOf(i);
     const brk = lines[i].seg !== lines[i - 1].seg ? false : d > step * 1.5;
     if (brk || lines[i].table !== undefined || lines[i - 1].table !== undefined) out.push({ lines: [lines[i]] }); else out[out.length - 1].lines.push(lines[i]);
   }
@@ -199,28 +194,34 @@ function paragraphs(lines, body) {
  * @param {number} body
  * @returns {{ map: Object<number,string>, firstPage: number }} firstPage is an index into `pages` (-1: none)
  */
-export function parseAnswerKey(pages, body) {
-  const map = {};
+export function parseAnswerKey(pages, body, opt = {}) {
+  const map = {}, where = {};
   let first = -1;
+  const PAIR = /(\d{1,3})\s*[.:)\-\u2013]?\s*([A-H])(?![A-Za-z])/g;
   for (let pi = 0; pi < pages.length; pi++) {
     const p = pages[pi];
     const lines = buildLines(p.items.filter((i) => i.s.trim() !== ''), body);
     const pairs = [];
-    let rows = 0;
     for (const l of lines) {
       const t = l.text.trim();
-      if (/^(\s*\d{1,3}\s*[.:)\-–]?\s*[A-E]\s*)+$/.test(t)) {
-        rows++;
-        for (const m of t.matchAll(/(\d{1,3})\s*[.:)\-–]?\s*([A-E])(?![A-Za-z])/g)) pairs.push([+m[1], m[2]]);
+      if (/^(\s*\d{1,3}\s*[.:)\-\u2013]?\s*[A-H]\s*)+$/.test(t)) {
+        for (const m of t.matchAll(PAIR)) pairs.push([+m[1], m[2], l]);
       }
     }
     const titled = lines.slice(0, 8).some((l) => /answer\s*key|correct\s*answers?|answers/i.test(l.text));
-    const isKey = pairs.length >= 8 && (titled || (first >= 0 && pi > first));
-    if (!isKey) { if (first >= 0 && pi > first && pairs.length < 8) { /* key ended */ } continue; }
+    const isKey = pairs.length >= (opt.loose ? 10 : 8) && (titled || opt.loose || (first >= 0 && pi > first));
+    if (!isKey) continue;
     if (first < 0) first = pi;
-    for (const [n, a] of pairs) if (!(n in map)) map[n] = a;
+    for (const [n, a, l] of pairs) {
+      if (n in map) continue;
+      map[n] = a;
+      // where it is on the page: its own run ("12. D"), else the line it was read from
+      const own = p.items.find((i) => new RegExp('^\\s*0*' + n + '\\s*[.:)\\-\u2013]?\\s*' + a + '\\s*$').test(i.s));
+      const box = own || l;
+      where[n] = { page: p.n, box: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 } };
+    }
   }
-  return { map, firstPage: first };
+  return { map, firstPage: first, where };
 }
 
 /* ------------------------------------------------------------------ question numbers */
@@ -243,13 +244,16 @@ export function findQuestionNumbers(pages, body) {
   for (let pi = 0; pi < pages.length; pi++) {
     const p = pages[pi];
     const left = bodyLeft(p) ?? globalLeft;
-    const its = usableItems(p).filter((i) => !i.rot && i.x0 < left - 8 && i.x0 < p.w * 0.3).sort((a, b) => a.y1 - b.y1 || a.x0 - b.x0);
+    const dotted = (i) => /^\d{1,3}[.)](\s|$)/.test(i.s.trim());
+    const minX = Math.min(...usableItems(p).filter((i) => !i.rot).map((i) => i.x0));
+    // "12." at the margin of the page text counts even when the text under it starts at the same x
+    const its = usableItems(p).filter((i) => !i.rot && i.x0 < p.w * 0.3 && (i.x0 < left - 8 || (dotted(i) && i.x0 <= minX + 4))).sort((a, b) => a.y1 - b.y1 || a.x0 - b.x0);
     for (const it of its) {
-      const m = /^(\d{1,3})(?=\D|$)\s*(.*)$/s.exec(it.s.trim());
+      const m = /^(\d{1,3})(?:[.)](?=\s|$))?(?=\D|$)\s*(.*)$/s.exec(it.s.trim());
       if (!m) continue;
       const v = +m[1], rest = m[2];
       const glued = rest.length > 0;
-      if (!(it.bold || glued)) continue;
+      if (!(it.bold || glued || dotted(it))) continue;
       if (v !== expect && !(v > expect && v - expect <= 2 && it.bold && !glued)) continue;
       if (v > expect) for (let g = expect; g < v; g++) gaps.push(g);
       found.push({ n: v, pi, item: it, rest, y0: it.y0, glued });
@@ -398,7 +402,7 @@ function readingOrder(a, b) { return a.seg - b.seg || a.row - b.row || a.x0 - b.
 /**
  * Build one question from its segments (the parts of pages it occupies).
  */
-function buildQuestion(num, segs, pages, body, numItems) {
+function buildQuestion(num, segs, pages, body, numItems, ownItem) {
   const flags = [];
   const entries = [];   // { seg, item }
   const gfx = [];       // { seg, g, line? }
@@ -416,8 +420,48 @@ function buildQuestion(num, segs, pages, body, numItems) {
   const first = segs[0];
   const place = { page: pages[first.pi].n };
 
-  /* ---- options: bold A-E ---- */
-  const letterCand = entries.filter((e) => e.it.bold && !e.it.rot && /^[A-E]$/.test(e.it.s.trim()));
+  /* ---- options: bold A-H, or "A." at the start of a run ---- */
+  const optRe = /^([A-H])[.)](?=\s|$)/;
+  // a run that holds several markers ("A. 5   B. 10") is cut at them
+  const explode = (it) => {
+    const lead = it.s.length - it.s.trimStart().length;
+    let letter = optRe.exec(it.s.trimStart()) && optRe.exec(it.s.trimStart())[1];
+    if (!letter) return [it];
+    const parts = [];
+    let cur = it, from = lead + 2;
+    for (;;) {
+      const next = String.fromCharCode(letter.charCodeAt(0) + 1);
+      if (next > 'H') break;
+      const re = new RegExp('\\s(' + next + ')[.)](?=\\s|$)', 'g');
+      re.lastIndex = from;
+      const m = re.exec(cur.s);
+      if (!m) break;
+      const [l, r] = splitAtChar(cur, m.index + 1);
+      parts.push(l); cur = r; letter = next; from = 3;
+    }
+    parts.push(cur);
+    return parts;
+  };
+  {
+    const ex = [];
+    for (const e of entries) {
+      if (!e.it.rot && optRe.test(e.it.s.trimStart())) for (const part of explode(e.it)) ex.push({ seg: e.seg, it: part });
+      else ex.push(e);
+    }
+    entries.length = 0; entries.push(...ex);
+    // "A. text": the marker becomes a bold letter of its own, the text its own run
+    for (const e of [...entries]) {
+      const s = e.it.s, lead = s.length - s.trimStart().length, m = !e.it.rot && optRe.exec(s.trimStart());
+      if (!m) continue;
+      const [l, r] = splitAtChar(e.it, lead + 2);
+      const orig = e.it;
+      e.it = { ...l, s: m[1], bold: true };
+      const rest = r.s.trim() ? { seg: e.seg, it: { ...r, s: r.s.trimStart(), bold: false } } : null;
+      if (rest) entries.push(rest);
+      e.dot = { orig, rest };
+    }
+  }
+  const letterCand = entries.filter((e) => e.it.bold && !e.it.rot && /^[A-H]$/.test(e.it.s.trim()));
   const ordered = [...letterCand].sort((a, b) => a.seg - b.seg || a.it.y1 - b.it.y1 || a.it.x0 - b.it.x0);
   // rows: letters on one baseline are one row, left to right
   const rowsOf = [];
@@ -436,6 +480,7 @@ function buildQuestion(num, segs, pages, body, numItems) {
     }
     if (seq.length >= 2) { chosen = seq; break; }
   }
+  for (const e of entries.filter((x) => x.dot && !chosen.includes(x))) { e.it = e.dot.orig; if (e.dot.rest) entries.splice(entries.indexOf(e.dot.rest), 1); e.dot = null; }
   const options = {};
   const optionImages = {};
   const optBoxes = {};
@@ -445,15 +490,15 @@ function buildQuestion(num, segs, pages, body, numItems) {
     const rowList = [];
     for (const e of chosen) { const k = rowKey(e); let r = rowList.find((x) => x.k === k); if (!r) { r = { k, seg: e.seg, y0: e.it.y0, list: [] }; rowList.push(r); } r.list.push(e); }
     rowList.sort((a, b) => a.seg - b.seg || a.y0 - b.y0);
-    optTop = { seg: rowList[0].seg, y: Math.min(...rowList[0].list.map((e) => e.it.y0)) - 2 };
+    optTop = { seg: rowList[0].seg, y: Math.min(...rowList[0].list.map((e) => e.it.y0)) - 3.5 };
     const pageW = pages[segs[0].pi].w;
     rowList.forEach((row, ri) => {
       const nextRow = rowList[ri + 1];
       row.list.sort((a, b) => a.it.x0 - b.it.x0);
       row.list.forEach((e, ci) => {
         const sg = segs[e.seg], pg = pages[sg.pi];
-        const letterTop = e.it.y0 - 2;
-        const bottom = nextRow && nextRow.seg === row.seg ? Math.min(...nextRow.list.map((n) => n.it.y0)) - 2 : (Number.isFinite(sg.bot) ? sg.bot : pg.h * 0.925);
+        const letterTop = e.it.y0 - 3.5;
+        const bottom = nextRow && nextRow.seg === row.seg ? Math.min(...nextRow.list.map((n) => n.it.y0)) - 3.5 : (Number.isFinite(sg.bot) ? sg.bot : pg.h * 0.925);
         const nextCol = row.list[ci + 1];
         const cell = { x0: e.it.x0 - 3, x1: nextCol ? nextCol.it.x0 - 3 : pg.w, y0: letterTop, y1: bottom };
         const letter = e.it.s.trim();
@@ -484,7 +529,7 @@ function buildQuestion(num, segs, pages, body, numItems) {
   }
   const nOpts = Object.keys(options).length;
   if (nOpts === 0) flags.push('no options found');
-  else if (nOpts < 5) flags.push(`found ${nOpts} options, a TSA question has 5`);
+  else if (nOpts < 2) flags.push(`found ${nOpts} option, a question has at least 2`);
 
   /* ---- stem region ---- */
   const beforeOpts = (seg, y) => !optTop || seg < optTop.seg || (seg === optTop.seg && y < optTop.y);
@@ -543,8 +588,18 @@ function buildQuestion(num, segs, pages, body, numItems) {
   if (!text) { text = stimulus ? '' : ''; }
   if (type && !stimulus) flags.push('Critical Thinking question without an argument above it');
 
+  /* ---- math that could not be read with confidence ---- */
+  segs.forEach((sg) => {
+    for (const u of pages[sg.pi].uncertain || []) if (cy(u) >= sg.top && cy(u) < sg.bot) flags.push(MATH_UNCERTAIN);
+  });
+  const ib = (it) => (it.ext ? { x0: it.x0, x1: it.x1, y0: it.ext.y0, y1: it.ext.y1 } : it);
+  const segBoxes = segs.map((sg, si) => {
+    const b = union([...entries.filter((e) => e.seg === si).map((e) => ib(e.it)), ...gfx.filter((o) => o.seg === si).map((o) => o.g), ...(si === 0 && ownItem ? [ownItem] : [])]);
+    return b ? { pageIdx: sg.pi, page: pages[sg.pi].n, box: b } : null;
+  }).filter(Boolean);
+
   /* ---- place of the question on its first page ---- */
-  const allBoxes = [...entries.filter((e) => e.seg === 0).map((e) => e.it), ...gfx.filter((o) => o.seg === 0).map((o) => o.g)];
+  const allBoxes = [...entries.filter((e) => e.seg === 0).map((e) => ib(e.it)), ...gfx.filter((o) => o.seg === 0).map((o) => o.g)];
   const qbox = union(allBoxes) || { x0: 0, y0: 0, x1: 1, y1: 1 };
   place.box = qbox;
   place.pageIdx = segs[0].pi;
@@ -554,7 +609,7 @@ function buildQuestion(num, segs, pages, body, numItems) {
     tableBoxes: tables.map((t) => ({ seg: t.seg, pageIdx: segs[t.seg].pi, page: pages[segs[t.seg].pi].n, box: t.box })),
     figures: figures.map((f) => ({ pageIdx: segs[f.seg].pi, page: pages[segs[f.seg].pi].n, box: f.box })),
     skill: type ? 'CT' : 'PS', ctype: type, flags: [...new Set(flags)],
-    pages: segs.map((s) => pages[s.pi].n),
+    pages: segs.map((s) => pages[s.pi].n), segBoxes,
   };
 }
 
@@ -565,6 +620,15 @@ function hasContent(page, top, bot) {
   if (its.length) return true;
   const g = usableGraphics(page);
   return [...g.lines, ...g.shapes].some((b) => cy(b) >= top && cy(b) < bot);
+}
+
+/** The year printed in the PDF: the commonest one on the first pages ("(c) UCLES 2017", the date line). */
+function yearOf(pages) {
+  const years = new Map();
+  for (const p of pages.slice(0, 3)) for (const it of p.items) for (const m of it.s.matchAll(/(?:^|\D)((?:19|20)\d{2})(?!\d)/g)) years.set(+m[1], (years.get(+m[1]) || 0) + 1);
+  let best = null, n = 0;
+  for (const [y, c] of years) if (c > n) { best = y; n = c; }
+  return best;
 }
 
 /**
@@ -581,22 +645,37 @@ export function parsePaper(rawPages) {
   if (dec.refused) {
     return { questions: [], answers: {}, expected: 0, missing: [], flags: [], keyPage: -1, titleYear: null, pageSizes: [], refused: dec.refused, decoded: dec.decoded, borderline: false };
   }
-  const pages = dropRunning(dec.pages).pages;
+  const cleaned = dropRunning(dec.pages).pages;
+  const body = bodyFontSize(cleaned);
+  // stacked fractions, radicals: one run of LaTeX each, in place (mathlayout.js)
+  const restr = cleaned.map((p) => restructureMath(p, body));
+  const pages = restr.map((r) => r.page);
+  const mathStats = { fractions: restr.reduce((a, r) => a + r.fractions, 0), radicals: restr.reduce((a, r) => a + r.radicals, 0), uncertain: restr.reduce((a, r) => a + r.uncertain.length, 0) };
   if (dec.unmapped.length) flags.push(`${dec.unmapped.length} sign${dec.unmapped.length > 1 ? 's' : ''} in decoded text could not be mapped (U+${dec.unmapped.map((c) => c.toString(16).toUpperCase().padStart(4, '0')).join(', U+')})`);
-  const body = bodyFontSize(pages);
   const key = parseAnswerKey(pages, body);
   const qPages = key.firstPage >= 0 ? pages.slice(0, key.firstPage) : pages;
   if (key.firstPage < 0) flags.push('no answer key found in the file');
   const { found, gaps } = findQuestionNumbers(qPages, body);
+  if (!found.length) {
+    // no questions at all: a file of number-letter pairs is an answer key on its own
+    const loose = key.firstPage >= 0 && Object.keys(key.map).length >= 10 ? key : parseAnswerKey(pages, body, { loose: true });
+    const nPairs = Object.keys(loose.map).length;
+    const restChars = pages.filter((_, i) => loose.firstPage < 0 || i < loose.firstPage).reduce((a, p) => a + usableItems(p).reduce((b, it) => b + it.s.trim().length, 0), 0);
+    if (nPairs >= 10 && restChars <= 600) {
+      return {
+        kind: 'key', questions: [], answers: loose.map, where: loose.where, expected: Math.max(...Object.keys(loose.map).map(Number)), missing: [], flags: [],
+        keyPage: loose.firstPage, titleYear: yearOf(pages), decoded: dec.decoded, borderline: false, mathStats, pageSizes: pages.map((p) => ({ n: p.n, w: p.w, h: p.h })),
+      };
+    }
+  }
   const numItems = new Set(found.map((f) => f.item));
   // a number glued to its first word: the rest of that run is body text
   const restItems = [];
   for (const f of found) {
     if (f.glued) {
-      const it = f.item, k = it.s.trim().length || 1, digits = String(f.n).length;
-      const frac = digits / k;
-      const rest = { ...it, s: f.rest, x0: it.x0 + (it.x1 - it.x0) * frac, bold: false };
-      restItems.push([f.item, rest]);
+      const it = f.item, lead = it.s.length - it.s.trimStart().length, t0 = it.s.trim();
+      const [, right] = splitAtChar(it, lead + t0.length - f.rest.length);
+      restItems.push([f.item, { ...right, s: f.rest, bold: false }]);
     }
   }
   for (const [orig, rest] of restItems) { const p = qPages.find((pp) => pp.items.includes(orig)); if (p) p.items.push(rest); }
@@ -613,7 +692,7 @@ export function parsePaper(rawPages) {
       if (hasContent(qPages[pj], top, bot)) segs.push({ pi: pj, top, bot });
       else if (!(next && pj === next.pi)) break;
     }
-    const q = buildQuestion(cur.n, segs, qPages, body, numItems);
+    const q = buildQuestion(cur.n, segs, qPages, body, numItems, cur.item);
     if (cur.glued) { /* split number: nothing to flag, it is the rule */ }
     questions.push(q);
   }
@@ -629,11 +708,18 @@ export function parsePaper(rawPages) {
       if (q.options && Object.keys(q.options).length && !(q.answer in q.options)) q.flags.push(`the key says ${q.answer}, which is not one of the options found`);
     } else { q.answer = null; if (key.firstPage >= 0) q.flags.push('no answer for this question in the key'); }
   }
-  // the year printed in the PDF (the commonest one on the first pages: "(c) UCLES 2017", the date line)
-  const years = new Map();
-  for (const p of pages.slice(0, 3)) for (const it of p.items) for (const m of it.s.matchAll(/(?:^|\D)((?:19|20)\d{2})(?!\d)/g)) years.set(+m[1], (years.get(+m[1]) || 0) + 1);
-  let titleYear = null, ymax = 0;
-  for (const [y, n] of years) if (n > ymax) { titleYear = y; ymax = n; }
+  const titleYear = yearOf(pages);
+  // a question with fewer options than the others is probably missing some
+  const counts = new Map();
+  for (const q of questions) { const k = Object.keys(q.options).length; counts.set(k, (counts.get(k) || 0) + 1); }
+  let usual = 0, uN = 0;
+  for (const [k, n] of counts) if (n > uN || (n === uN && k > usual)) { usual = k; uN = n; }
+  for (const q of questions) { const k = Object.keys(q.options).length; if (k >= 2 && k < usual) q.flags.push(`found ${k} options, the other questions have ${usual}`); }
+  // a wording that sounds like Critical Thinking is not one when the paper has no arguments (a maths paper)
+  const withArg = questions.filter((q) => q.stimulus).length;
+  if (questions.length >= 5 && withArg / questions.length < 0.2) {
+    for (const q of questions) if (q.skill === 'CT' && !q.stimulus) { q.skill = 'PS'; q.ctype = null; q.flags = q.flags.filter((x) => x !== 'Critical Thinking question without an argument above it'); }
+  }
   if (dec.borderline) for (const q of questions) q.flags.push('the text was decoded from a font without a letter map and the match is borderline: check it against the page');
-  return { questions, answers: key.map, expected, missing, flags, keyPage: key.firstPage, titleYear, decoded: dec.decoded, borderline: dec.borderline, pageSizes: pages.map((p) => ({ n: p.n, w: p.w, h: p.h })) };
+  return { kind: 'paper', questions, answers: key.map, where: key.where, expected, missing, flags, keyPage: key.firstPage, titleYear, mathStats, decoded: dec.decoded, borderline: dec.borderline, pageSizes: pages.map((p) => ({ n: p.n, w: p.w, h: p.h })) };
 }

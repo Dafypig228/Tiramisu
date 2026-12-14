@@ -134,7 +134,15 @@ export async function extractPage(page, lib, fontNames) {
         }
       }
       const pts = [apply(ctm, mm[0], mm[1]), apply(ctm, mm[2], mm[1]), apply(ctm, mm[2], mm[3]), apply(ctm, mm[0], mm[3])];
-      shapes.push(toTop([Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))]));
+      const bb = [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+      // Some producers (Cairo, LibreOffice) draw a fraction bar or a radical's overline as: clip to a thin box, then fill a bigger path.
+      // Only the part inside the clip is on the page, so a fill inside a thin clip is that thin box.
+      if (clipBox && isFill && Math.min(clipBox[2] - clipBox[0], clipBox[3] - clipBox[1]) <= 1.8 && Math.max(clipBox[2] - clipBox[0], clipBox[3] - clipBox[1]) >= 3) {
+        const ix = [Math.max(bb[0], clipBox[0]), Math.max(bb[1], clipBox[1]), Math.min(bb[2], clipBox[2]), Math.min(bb[3], clipBox[3])];
+        if (ix[2] > ix[0] && ix[3] > ix[1]) { lines.push(toTop(ix)); continue; }
+        continue;
+      }
+      shapes.push(toTop(bb));
     } else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject || fn === OPS.paintImageMaskXObject || fn === OPS.paintSolidColorImageMask) {
       const pts = [apply(ctm, 0, 0), apply(ctm, 1, 0), apply(ctm, 1, 1), apply(ctm, 0, 1)];
       const b = toTop([Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))]);

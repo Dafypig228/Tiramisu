@@ -23,7 +23,7 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from '
 import * as changes from './src/core/changes.js';
 import { idbGet, idbKeys, idbSet } from './src/core/db.js';
 import { loadWorldQuestions } from './src/world/ingest/store.js';
-import { ingestPdf } from './src/features/ingest/pdf-upload.js';
+import { ingestPdfs } from './src/features/ingest/pdf-upload.js';
 import { groupByPaper, nuetMatch, paperChips, paperKeyOf, parseSearch, qnOf } from './src/world/ingest/picker.js';
 import { createAccount, parseAuthReturn } from './src/core/account.js';
 import { createSync, settingsAreDefault } from './src/core/sync.js';
@@ -3071,7 +3071,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     const m = document.getElementById('nuetModal'), q = nuetUI.queue, cur = q[nuetUI.i];
     m.querySelector('#nuetPick').style.display = cur ? 'none' : '';
     m.querySelector('#nuetStep').style.display = cur ? '' : 'none';
-    m.querySelector('#nuetDelBtn').style.display = currentQ().photo ? '' : 'none';
+    m.querySelector('#nuetDelBtn').style.display = currentQ().photo && !currentQ().world ? '' : 'none';
     if (cur) { m.querySelector('#nuetImg').src = cur.url; m.querySelector('#nuetCount').textContent = `Photo ${nuetUI.i + 1} of ${q.length} · which letter is correct?`; }
   }
   async function nuetAnswer(letter) {
@@ -3094,19 +3094,28 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   /* A PDF with a text layer: drop = read = commit. One summary line and the flags, nothing to accept. */
   async function nuetIngestPdfs(pdfs) {
     const box = document.getElementById('nuetPdf'), line = document.getElementById('nuetPdfLine'), list = document.getElementById('nuetPdfFlags');
-    box.style.display = ''; list.innerHTML = '';
-    for (const f of pdfs) {
-      try {
-        const r = await ingestPdf(f, { get: idbGet, set: idbSet, keys: idbKeys }, { onStatus: (t) => { line.textContent = t; } });
-        line.textContent = r.error || r.line;
-        (r.flags || []).forEach(fl => { const li = document.createElement('li'); li.textContent = (fl.n ? 'Q' + fl.n + ': ' : '') + fl.text; list.appendChild(li); });
-        if (!r.error && !r.already) {
-          const had = new Set(QUESTIONS.map(q => q.id));
-          await loadWorldQuestions(QUESTIONS, { get: idbGet, keys: idbKeys });
-          QUESTIONS.filter(q => !had.has(q.id)).forEach(q => nuetUI.added.push(q.id));
-        }
-      } catch (e) { console.warn('pdf ingest', e); line.textContent = f.name + ': could not be read (' + (e && e.message || e) + ')'; }
-    }
+    box.style.display = ''; list.innerHTML = ''; line.style.whiteSpace = 'pre-line';
+    const kv = { get: idbGet, set: idbSet, keys: idbKeys };
+    // an answer key that fits several papers equally: asked once, with the papers as buttons
+    const ask = (question, choices) => new Promise((resolve) => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'margin:8px 0;display:flex;flex-wrap:wrap;gap:6px;align-items:center';
+      const t = document.createElement('div'); t.textContent = question; t.style.cssText = 'width:100%;font-size:.92em'; wrap.appendChild(t);
+      const done = (id) => { wrap.remove(); resolve(id); };
+      choices.forEach(c => { const b = document.createElement('button'); b.type = 'button'; b.className = 'chip-btn'; b.textContent = c.label; b.onclick = () => done(c.id); wrap.appendChild(b); });
+      const no = document.createElement('button'); no.type = 'button'; no.className = 'chip-btn'; no.textContent = 'Not now'; no.onclick = () => done(null); wrap.appendChild(no);
+      box.appendChild(wrap);
+    });
+    try {
+      const results = await ingestPdfs(pdfs, kv, { onStatus: (t) => { line.textContent = t; }, ask });
+      line.textContent = results.map(r => r.error || r.line).join('\n');
+      results.forEach(r => (r.flags || []).forEach(fl => { const li = document.createElement('li'); li.textContent = (results.length > 1 ? r.name + ' \u00b7 ' : '') + (fl.n ? 'Q' + fl.n + ': ' : '') + fl.text; list.appendChild(li); }));
+      if (results.some(r => !r.error && !r.already)) {
+        const had = new Set(QUESTIONS.map(q => q.id));
+        await loadWorldQuestions(QUESTIONS, kv, { refresh: true });   // a re-read paper or a key that arrived changes questions already loaded
+        QUESTIONS.filter(q => !had.has(q.id)).forEach(q => nuetUI.added.push(q.id));
+      }
+    } catch (e) { console.warn('pdf ingest', e); line.textContent = 'The PDF could not be read (' + (e && e.message || e) + ')'; }
   }
   function nuetAddFiles(files) {
     const pdfs = [...files].filter(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
@@ -3122,7 +3131,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
   document.querySelectorAll('#nuetModal [data-ans]').forEach(b => b.onclick = () => nuetAnswer(b.dataset.ans));
   document.getElementById('nuetSkip').onclick = () => { const c = nuetUI.queue[nuetUI.i]; if (c) URL.revokeObjectURL(c.url); nuetUI.i++; if (nuetUI.i >= nuetUI.queue.length) nuetFinish(); else nuetRender(); };
   document.getElementById('nuetDelBtn').onclick = async () => {
-    const q = currentQ(); if (!q.photo || !confirm('Delete this NUET question from this device? This cannot be undone.')) return;
+    const q = currentQ(); if (!q.photo || q.world || !confirm('Delete this NUET question from this device? This cannot be undone.')) return;
     await nuetDel(q.id); const idx = QUESTIONS.findIndex(x => x.id === q.id); if (idx > -1) QUESTIONS.splice(idx, 1);
     document.getElementById('nuetModal').classList.remove('show'); initTopicDropdown(); renderQuestionBrowser();
     const left = examIndexes(QUESTIONS, 'nuet'); // stay in NUET: the next one, else the one before, else back to SAT

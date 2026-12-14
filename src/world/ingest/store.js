@@ -49,6 +49,7 @@ export async function findSource(kv, sha256) {
  */
 export function rereadReason(src, recs, version = PARSER_VERSION) {
   if (!src) return null;
+  if (src.props.role === 'answer_key') return (src.props.parser || 0) < version ? 'older reader' : null;   // a key has no questions of its own
   const qs = recs.filter((r) => r.kind === 'question');
   if ((src.props.parser || 0) < version) return 'older reader';
   if (!qs.length) return 'no questions';
@@ -134,18 +135,29 @@ export async function loadWorld(kv) {
  * source record is not shown. Ids that are in the bank already are skipped.
  * @param {Object[]} questions  the live catalog array
  * @param {{get:Function,keys:Function}} kv
+ * @param {{refresh?: boolean}} [opts]  refresh: replace the questions already in the bank with their stored version
  * @returns {Promise<number>} how many were added
  */
-export async function loadWorldQuestions(questions, kv) {
+export async function loadWorldQuestions(questions, kv, opts = {}) {
   let added = 0;
   try {
     const recs = await loadWorld(kv);
     const sources = [...recs.values()].filter((r) => r.kind === 'source').sort((a, b) => (a.props.added || 0) - (b.props.added || 0));
     const have = new Set(questions.map((q) => q.id));
+    if (opts.refresh) {
+      // a paper read again, or given its answers: the questions already loaded are replaced, the ones it no longer has are removed
+      const live = new Set();
+      for (const s of sources) for (const qid of s.props.questions || []) if (recs.has(qid)) live.add(qid);
+      for (let i = questions.length - 1; i >= 0; i--) if (questions[i].world && !live.has(questions[i].id)) { have.delete(questions[i].id); questions.splice(i, 1); }
+    }
     for (const s of sources) {
       for (const qid of s.props.questions || []) {
         const r = recs.get(qid);
-        if (!r || have.has(qid)) continue;
+        if (!r) continue;
+        if (have.has(qid)) {
+          if (opts.refresh) { const i = questions.findIndex((x) => x.id === qid); if (i > -1) questions[i] = worldToQ(r, recs); }
+          continue;
+        }
         questions.push(worldToQ(r, recs));
         have.add(qid);
         added++;

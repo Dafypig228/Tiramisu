@@ -13,9 +13,21 @@
  * one, otherwise from the year printed in the PDF (`pdf_year`, found at upload).
  */
 
-/** "TSA_Oxford_2017_Section_1_with_answers.pdf" -> "TSA Oxford 2017 Section 1". */
+/**
+ * "TSA_Oxford_2017_Section_1_with_answers.pdf" -> "TSA Oxford 2017 Section 1".
+ * "2026_NUET_Math_Wave1_Leaks.pdf" and "2026_NUET_Math_Wave1_Answers.pdf" -> "NUET 2026 Math \u00b7 Wave 1":
+ * words that say what the file is (leaks, answers, key) are not part of the paper's name, a
+ * leading year moves behind the exam, and a wave / part / variant number is set apart.
+ */
 export function paperLabel(name) {
-  return String(name || 'PDF').replace(/\.pdf$/i, '').replace(/_+/g, ' ').replace(/\s*\bwith answers\b/i, '').replace(/\s+/g, ' ').trim();
+  const plain = String(name || 'PDF').replace(/\.pdf$/i, '').replace(/_+/g, ' ').replace(/\s*\bwith answers\b/i, '').replace(/\s+/g, ' ').trim();
+  let s = plain.replace(/(?:^|\s)(?:leaks?|answers?|answer key|keys?|questions?|solutions?|\u043e\u0442\u0432\u0435\u0442\u044b|\u043e\u0442\u0432\u0435\u0442|\u0436\u0430\u0443\u0430\u043f\u0442\u0430\u0440|\u0436\u0430\u0443\u0430\u043f)(?=\s|$)/gi, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) s = plain;
+  s = s.replace(/\b(wave|part|variant|set|\u0432\u0430\u0440\u0438\u0430\u043d\u0442)\s*(\d+)\b/gi, (m, w, n) => `${w[0].toUpperCase()}${w.slice(1).toLowerCase()} ${n}`);
+  const lead = /^((?:19|20)\d{2})\s+(\S+)(.*)$/.exec(s);
+  if (lead && /\D/.test(lead[2])) s = `${lead[2]} ${lead[1]}${lead[3]}`;
+  s = s.replace(/\s+((?:Wave|Part|Variant|Set|\u0412\u0430\u0440\u0438\u0430\u043d\u0442) \d+)$/, ' \u00b7 $1');
+  return s.replace(/\s+/g, ' ').trim();
 }
 
 const YEAR = /(?:^|\D)((?:19|20)\d{2})(?!\d)/;
@@ -45,6 +57,8 @@ export function paperShortOf(props) {
   const label = paperLabel(p.name);
   const year = paperYear(p.name, p.pdf_year);
   const first = (/^[^\s\d(\-.]+/.exec(label) || [''])[0];
+  const part = / \u00b7 (.+)$/.exec(label);
+  if (year && first && part) return `${first} ${year} \u00b7 ${part[1]}`;     // "NUET 2026 \u00b7 Wave 1": two waves of one year stay two chips
   if (year && first) return `${first} ${year}`;
   if (year) return String(year);
   return label.length > 16 ? label.slice(0, 15).trim() + '…' : label;

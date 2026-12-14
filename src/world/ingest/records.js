@@ -21,11 +21,12 @@
  */
 import { validate } from '../schema.js';
 import { paperLabel, paperShortOf } from './picker.js';
+import { MATH_UNCERTAIN } from './pdf.js';
 
 export { paperLabel };
 
 /** Bump when parsing changes what a paper's records mean: a paper read by an older reader is re-read when its file is dropped again (store.js rereadReason). */
-export const PARSER_VERSION = 2;
+export const PARSER_VERSION = 3;
 
 /** The short form for the chip: "TSA Oxford 2017 Section 1" -> "TSA 2017". */
 export function paperShort(label) {
@@ -86,12 +87,26 @@ export function buildPaper(parsed, file, opts = {}) {
       records.push({ id: passage, kind: 'passage', v: 1, origin: { source: sourceId, place }, props: { text: q.stimulus, lang: 'en', text_from: 'layer', for: id }, provenance: prov });
       links.push({ from: id, rel: 'in_context', to: passage, provenance: prov });
     }
+    // a question whose math could not be read with confidence is shown as the picture of its place on the page
+    const crops = [];
+    if (q.flags.includes(MATH_UNCERTAIN)) {
+      (q.segBoxes || []).forEach((sb, k) => {
+        const fid = `f:${sha12}-${q.n}-q${k + 1}`;
+        const box = frac(sb.box, sizes.get(sb.page) || size);
+        records.push({ id: fid, kind: 'figure', v: 1, origin: { source: sourceId, place: { page: sb.page, box } }, props: { role: 'question', question: id, image: null }, provenance: prov });
+        links.push({ from: fid, rel: 'figure_of', to: id, provenance: prov });
+        cropJobs.push({ id: fid, page: sb.page, box });
+        crops.push(fid);
+      });
+    }
     const props = {
       text: q.text, options: q.options, answer: q.answer, type: 'single',
       context: null, passage, tables: q.tables, lang: 'en', flags: q.flags,
       text_from: 'layer', verified: false,
       n: q.n, skill: q.skill, ctype: q.ctype, figures: figIds,
     };
+    if (crops.length) props.crops = crops;
+    if (q.answer && parsed.where && parsed.where[q.n]) { const w = parsed.where[q.n]; props.answer_at = { page: w.page, box: frac(w.box, sizes.get(w.page) || size) }; }
     if (Object.keys(optionImages).length) props.option_images = optionImages;
     records.push({ id, kind: 'question', v: 1, origin: { source: sourceId, place }, props, provenance: prov });
     qids.push(id);
@@ -112,17 +127,31 @@ export function buildPaper(parsed, file, opts = {}) {
     ct: qs.filter((q) => q.skill === 'CT').length, ps: qs.filter((q) => q.skill === 'PS').length,
     flagged: flagged.length,
     flagList: [...parsed.flags.map((t) => ({ n: null, text: t })), ...flagged.flatMap((q) => q.flags.map((t) => ({ n: q.n, text: t })))],
-    figures: records.filter((r) => r.kind === 'figure').length,
+    figures: records.filter((r) => r.kind === 'figure' && r.props.role !== 'question').length,
+    math: parsed.mathStats || { fractions: 0, radicals: 0, uncertain: 0 },
+    uncertainQuestions: qs.filter((q) => q.flags.includes(MATH_UNCERTAIN)).length,
+    answersFrom: null,
     tables: qs.reduce((a, q) => a + q.tables.length, 0),
     pictureOptions: qs.filter((q) => Object.keys(q.optionImages).length).length,
   };
   const check = validate(records, links);
-  return { records, links, cropJobs, summary, problems: check.problems, sourceId };
+  // a paper whose answers are in another file has no answers yet: that is not a fault
+  const problems = parsed.keyPage >= 0 ? check.problems : check.problems.filter((p) => !/\.answer: missing/.test(p));
+  return { records, links, cropJobs, summary, problems, sourceId };
 }
 
-/** The one plain line the modal shows after a drop. */
+/**
+ * The one plain line the modal shows after a drop.
+ *   "TSA Oxford 2017 Section 1: 50 questions, 50 answers, 25 CT / 25 PS, 1 flagged"
+ *   "NUET 2026 Math \u00b7 Wave 1: 23 questions, answers from 2026_NUET_Math_Wave1_Answers.pdf (23/23), 2 flagged"
+ *   "NUET 2026 Math \u00b7 Wave 1: 23 questions, no answers yet (add its answer key)"
+ */
 export function summaryLine(s) {
-  const parts = [`${s.label}: ${s.questions} questions`, `${s.answers} answers`, `${s.ct} CT / ${s.ps} PS`];
+  const parts = [`${s.label}: ${s.questions} questions`];
+  if (s.answersFrom) parts.push(`answers from ${s.answersFrom.name} (${s.answersFrom.matched}/${s.answersFrom.total})`);
+  else if (s.answers) parts.push(`${s.answers} answers`);
+  else parts.push('no answers yet (add its answer key)');
+  if (s.ct) parts.push(`${s.ct} CT / ${s.ps} PS`);
   if (s.flagged) parts.push(`${s.flagged} flagged`);
   return parts.join(', ');
 }

@@ -5,7 +5,10 @@
  * "pages" below are hand-built text runs and ruling lines in the parser's page
  * model (src/world/ingest/pdf.js). No sentence here comes from any real paper.
  */
-import { parsePaper, ctType, buildLines, findTables, parseAnswerKey, bodyFontSize } from '../src/world/ingest/pdf.js';
+import { parsePaper, ctType, buildLines, findTables, parseAnswerKey, bodyFontSize, MATH_UNCERTAIN } from '../src/world/ingest/pdf.js';
+import { restructureMath, splitAtX, assemble } from '../src/world/ingest/mathlayout.js';
+import { stemOf, seriesOf, numbersAgree, evidence, pickPaper, pickKey, buildKeyRecord, applyKey, papersWaiting, attachStored, storedKeys, keyNums } from '../src/world/ingest/keys.js';
+import { paperLabel as paperLabelOf } from '../src/world/ingest/picker.js';
 import { PARSER_VERSION, buildPaper, paperLabel, paperShort, summaryLine } from '../src/world/ingest/records.js';
 import { worldToQ, tableHtml, textHtml } from '../src/world/ingest/toq.js';
 import { paperYear, paperShortOf, parseSearch, nuetMatch, paperChips, groupByPaper, typeOf, qnOf, paperKeyOf } from '../src/world/ingest/picker.js';
@@ -273,4 +276,124 @@ export async function runIngestChecks(expect) {
   const bank2 = []; await loadWorldQuestions(bank2, kv2);
   expect('reread: after the replace the bank has the paper once, no stale question, nothing to re-read', bank2.length === a.records.filter((r) => r.kind === 'question').length && bank2.every((q) => !q.reread && q.qn !== 99));
   expect('reread: a paper by an older reader marks its questions and its chip', worldToQ(recs.get(`q:${sha.slice(0, 12)}-1`), new Map([...recs, [srcRec.id, withParser(1)]])).reread === true && paperChips([{ ...bank2[0], reread: true }, bank2[1]], () => true).some((c) => c.reread));
+  // ---- a paper laid out the way a word processor does it: "N." at the margin, options in a row, A-H, scripts, stacked fractions, radicals
+  const BODY = 10.5;
+  const W = (s, x0, y1, o = {}) => T(s, x0, y1, { fs: BODY, ...o });
+  const opt4 = (y, k = 0) => ['A. ' + (k + 1), 'B. ' + (k + 2), 'C. ' + (k + 3), 'D. ' + (k + 4)].map((s, i) => W(s, 56 + i * 105, y, { w: 24 }));
+  const bar = (x0, x1, y) => ({ x0, x1, y0: y - 0.35, y1: y + 0.35 });
+  const wave1 = [
+    W('1.', 45, 100, { bold: true, w: 8 }), W('If x = ', 56, 100, { w: 32 }),
+    T('2R', 90, 94.5, { fs: 9.4, w: 11 }), T('3', 101, 90, { fs: 9, w: 4.5 }), T('g', 94, 108.5, { fs: 9.4, w: 5 }),
+    W(', find x:', 109, 100, { w: 40 }),
+    W('A. 2 × 10', 56, 130, { w: 40 }), T('9', 96, 126, { fs: 9, w: 4.5 }), W('B. 5', 160, 130, { w: 20 }), W('C. 6', 265, 130, { w: 20 }), W('D. 7', 370, 130, { w: 20 }), W('E. 8', 475, 130, { w: 20 }),
+    W('2.', 45, 170), W('Find ', 56, 170, { w: 25 }), W('√', 82, 170, { fs: 11.6, w: 6.4 }), W('3', 88.4, 170, { w: 5.3 }), W(' now', 94, 170, { w: 20 }),
+    ...opt4(200, 4),
+    W('3.', 45, 230), W('Pick one of the eight', 56, 230, { w: 100 }), W('letters below please.', 45, 243, { w: 100 }),
+    ...['a1', 'b1', 'c1', 'd1'].map((x, i) => W('ABCD'[i] + '. ' + x, 56 + i * 105, 270, { w: 24 })),
+    ...['e1', 'f1', 'g1', 'h1'].map((x, i) => W('EFGH'[i] + '. ' + x, 56 + i * 105, 285, { w: 24 })),
+    W('4.', 45, 320, { bold: true, w: 8 }), W('Take ', 56, 320, { w: 28 }), T('1', 85, 314, { fs: 8, w: 4 }), T('2', 85, 326, { fs: 8, w: 4 }), W(' of it.', 92, 320, { w: 28 }),
+    ...opt4(350, 8),
+    W('5.', 45, 380), W('About √5 here', 56, 380, { w: 70 }),
+    W('A. 7  B. 8  C. 9', 56, 410, { w: 100 }),
+  ];
+  const wave2 = [];
+  for (let n = 6; n <= 12; n++) { const y = 100 + (n - 6) * 90; wave2.push(W(`${n}.`, 45, y), W(`A plain question ${n}`, 56, y, { w: 90 }), ...opt4(y + 30, n)); }
+  const wavePages = () => [page(1, JSON.parse(JSON.stringify(wave1)), [bar(88, 106, 97.75), { x0: 88.4, x1: 94, y0: 158.7, y1: 159.4 }]), page(2, JSON.parse(JSON.stringify(wave2)))];
+  const wv = parsePaper(wavePages());
+  const wq = (n) => wv.questions.find((x) => x.n === n);
+  expect('wave: 12 questions found, "N." at the margin, bold or not', wv.questions.length === 12 && wv.missing.length === 0);
+  expect('wave: options in a row are kcut at their letters: A. 2 × 10 with a raised 9 is "2 × 10$^{9}$"', wq(1).options.A === '2 × 10$^{9}$' && wq(1).options.B === '5' && wq(1).options.E === '8');
+  expect('wave: a stacked fraction with a bar is \\frac{}{} in place, with its own script inside', wq(1).text === 'If x = $\\frac{2R^{3}}{g}$, find x:');
+  expect('wave: a root sign with a rule over its text is \\sqrt{}', wq(2).text === 'Find $\\sqrt{3}$ now');
+  expect('wave: a root sign with no rule stays a root sign', wq(5).text === 'About √5 here');
+  expect('wave: options A to H, two rows of four', Object.keys(wq(3).options).join('') === 'ABCDEFGH' && wq(3).options.E === 'e1' && wq(3).options.H === 'h1');
+  expect('wave: several markers in one run are kcut apart', Object.keys(wq(5).options).join('') === 'ABC' && wq(5).options.B === '8');
+  expect('wave: a fraction with no bar is read, but said to be uncertain', wq(4).text === 'Take $\\frac{1}{2}$ of it.' && wq(4).flags.includes(MATH_UNCERTAIN));
+  expect('wave: only the uncertain question is flagged', wv.questions.filter((x) => x.flags.includes(MATH_UNCERTAIN)).map((x) => x.n).join() === '4');
+  expect('wave: fewer options than the rest is flagged, more is not', wq(5).flags.some((f) => /found 3 options, the other questions have 4/.test(f)) && !wq(3).flags.some((f) => /options/.test(f)));
+  expect('wave: a maths paper has no Critical Thinking: every question is Problem Solving', wv.questions.every((x) => x.skill === 'PS'));
+  expect('wave: no key in the file: no answers, and that is said once for the paper', wv.questions.every((x) => !x.answer) && wv.flags.some((f) => /no answer key/.test(f)) && wv.kind === 'paper');
+  expect('wave: counts of what was read', wv.mathStats.fractions === 2 && wv.mathStats.radicals === 1);
+  // the same positions read by the helpers one by one
+  const one = restructureMath(page(1, [T('√', 10, 50, { fs: 11.6, w: 6 }), T('44', 16, 50, { w: 11 })], [{ x0: 16, x1: 27, y0: 39.6, y1: 40.4 }]), 10.5);
+  expect('math: a root sign and a rule: one run of LaTeX, the rule is used up', one.page.items.length === 1 && one.page.items[0].s === '\\sqrt{44}' && one.page.lines.length === 0 && one.radicals === 1);
+  const tableLike = restructureMath(page(1, [T('top', 20, 30, { fs: 9 }), T('bottom', 20, 50, { fs: 9 })], [H(15, 60, 38), H(15, 60, 58), H(15, 60, 18), V(15, 18, 58), V(60, 18, 58)]), 10.5);
+  expect('math: the rules of a table are never read as fraction bars', tableLike.fractions === 0 && tableLike.page.items.length === 2);
+  expect('math: a bar with words on one side only is not a fraction', restructureMath(page(1, [T('under', 20, 50, { fs: 9, w: 20 })], [H(18, 40, 38)]), 10.5).fractions === 0);
+  const kcut = splitAtX({ s: '3. Find', x0: 100, x1: 135, fs: 10.5 }, 105.3);
+  expect('math: a run is kcut where a rule ends, at a character', kcut && kcut[0].s === '3' && kcut[1].s === '. Find');
+  expect('math: two formulas that touch are one formula, never $$', assemble([{ s: '\\frac{1}{2}', math: true, x0: 0, x1: 10, fs: 10 }, { s: '\\sqrt{3}', math: true, x0: 10, x1: 20, fs: 10 }]) === '$\\frac{1}{2}\\sqrt{3}$');
+  // a flagged question is shown as its picture
+  const wp = buildPaper(wv, { sha256: 'ef'.repeat(32), name: '2030_NUET_Math_Wave2_Leaks.pdf', pages: 2 }, { now: 1 });
+  const cropRec = wp.records.filter((r) => r.kind === 'figure' && r.props.role === 'question');
+  expect('crops: only the flagged question gets a picture of its place; it is a crop job', cropRec.length === 1 && cropRec[0].props.question.endsWith('-4') && wp.cropJobs.some((j) => j.id === cropRec[0].id) && wp.records.find((r) => r.id.endsWith('-4') && r.kind === 'question').props.crops[0] === cropRec[0].id);
+  expect('crops: the figure count does not include them', wp.summary.figures === 0 && wp.summary.uncertainQuestions === 1);
+  const wrecs = new Map(wp.records.map((r) => [r.id, r]));
+  const q4 = wp.records.find((r) => r.kind === 'question' && r.props.n === 4);
+  expect('card: with no picture yet, the question shows as text', worldToQ(q4, wrecs).photo !== true && /frac/.test(worldToQ(q4, wrecs).prompt));
+  cropRec[0].props.image = 'data:image/png;base64,AA';
+  const c4 = worldToQ(q4, wrecs);
+  expect('card: a flagged question with its picture shows the picture, with its letters, and cannot be deleted as a photo', c4.photo === true && c4.world === true && /<img[^>]+Question 4/.test(c4.diagramHtml) && Object.keys(c4.choices).join('') === 'ABCD' && c4.prompt === '' && c4.num.endsWith('Q4'));
+  expect('card: the same question searches by its text', /frac/.test(c4.search));
+  expect('card: options past E come through to the card', Object.keys(worldToQ(wp.records.find((r) => r.kind === 'question' && r.props.n === 3), wrecs).choices).join('') === 'ABCDEFGH');
+  expect('label: the paper is named from its file name', wp.summary.label === 'NUET 2030 Math · Wave 2' && paperLabelOf('2026_NUET_Math_Wave1_Answers.pdf') === 'NUET 2026 Math · Wave 1' && paperShortOf({ name: '2026_NUET_Math_Wave1_Leaks.pdf' }) === 'NUET 2026 · Wave 1');
+  expect('label: TSA names are as they were', paperLabelOf('TSA_Oxford_2017_Section_1_with_answers.pdf') === 'TSA Oxford 2017 Section 1' && paperShortOf({ name: 'TSA_Oxford_2017_Section_1_with_answers.pdf' }) === 'TSA 2017');
+  expect('summary: no key yet says so; with a key it says where the answers came from', /23|12 questions, no answers yet/.test(summaryLine(wp.summary)) && summaryLine({ ...wp.summary, answers: 12, answersFrom: { name: 'k.pdf', matched: 12, total: 12 }, flagged: 2 }) === 'NUET 2030 Math · Wave 2: 12 questions, answers from k.pdf (12/12), 2 flagged');
+
+  // ---- an answer key in a file of its own
+  const keyPage = (pairs, title) => {
+    const items = [W(title, 200, 60, { bold: true, w: 150, fs: 15 })];
+    pairs.forEach(([n, L], i) => items.push(W(`${n}. ${L}`, 54 + Math.floor(i / 6) * 175, 116 + (i % 6) * 32, { bold: true, w: 20, fs: 11 })));
+    return items;
+  };
+  const pairs12 = Array.from({ length: 12 }, (_, i) => [i + 1, 'ABCDE'[(i * 3) % 5]]);
+  const keyPages = (pairs) => [page(1, [W('2030 NUET MATH', 150, 300, { fs: 27, w: 250 }), W('WAVE 2 LEAK COLLECTION (ANSWERS)', 150, 340, { w: 250 })]), page(2, keyPage(pairs, 'WAVE 2 — ANSWER KEY'))];
+  const kp = parsePaper(keyPages(pairs12));
+  expect('key: a file of number-letter pairs and no questions is an answer key', kp.kind === 'key' && kp.questions.length === 0 && Object.keys(kp.answers).length === 12 && kp.answers[3] === pairs12[2][1]);
+  expect('key: every answer knows its place on the page', Object.keys(kp.where).length === 12 && kp.where[1].page === 2 && kp.where[1].box.x1 > kp.where[1].box.x0);
+  expect('key: a paper with questions is not a key', wv.kind === 'paper');
+  expect('key: fewer than ten pairs and no questions is no key', parsePaper(keyPages(pairs12.slice(0, 9))).kind !== 'key');
+  expect('key: a text page with pairs on it is not a key when the rest of the file is text', parsePaper([page(1, Array.from({ length: 60 }, (_, i) => W('some words that make a whole page of text ' + i, 56, 60 + i * 12, { w: 200 }))), page(2, keyPage(pairs12, 'ANSWER KEY'))]).kind !== 'key');
+  const keyRec = buildKeyRecord(kp, { sha256: 'ab'.repeat(32), name: '2030_NUET_Math_Wave2_Answers.pdf', pages: 2 }, { now: 5 });
+  expect('key: its record is a source with the answers, their places and a waiting state', keyRec.kind === 'source' && keyRec.props.role === 'answer_key' && keyRec.props.count === 12 && keyRec.props.attached_to === null && keyRec.props.where['12'].box.length === 4 && keyRec.props.questions.length === 0);
+  // matching
+  expect('match: the stem drops the words that say what the file is', stemOf('2026_NUET_Math_Wave1_Answers.pdf') === stemOf('2026_NUET_Math_Wave1_Leaks.pdf') && stemOf('2026_NUET_Math_Wave1_Answers.pdf') === '2026 nuet math wave1' && stemOf('TSA_Oxford_2017_Section_1_with_answers.pdf') === 'tsa oxford 2017 section 1');
+  expect('match: years and wave numbers are the series', seriesOf('2026_NUET_Math_Wave1_Leaks.pdf').join() === '2026,wave 1' && seriesOf('x_Wave2.pdf').join() === 'wave 2');
+  expect('match: the numbers must agree (23 and 23), not 23 and 50', numbersAgree([...Array(23).keys()].map((n) => n + 1), [...Array(23).keys()].map((n) => n + 1)) && !numbersAgree([...Array(23).keys()].map((n) => n + 1), [...Array(50).keys()].map((n) => n + 1)));
+  const nums = (n) => [...Array(n).keys()].map((i) => i + 1);
+  const P = (id, name, n) => ({ id, name, label: name, nums: nums(n) });
+  expect('match: one paper that fits is the one', pickPaper({ name: 'z.pdf', nums: nums(23) }, [P('a', 'x.pdf', 23), P('b', 'y.pdf', 50)]).attach.id === 'a');
+  expect('match: two fit, the same stem wins', pickPaper({ name: '2026_NUET_Math_Wave2_Answers.pdf', nums: nums(23) }, [P('a', '2026_NUET_Math_Wave1_Leaks.pdf', 23), P('b', '2026_NUET_Math_Wave2_Leaks.pdf', 23)]).attach.id === 'b');
+  expect('match: two fit, one arrived in the same drop: that one', pickPaper({ name: 'k.pdf', nums: nums(23) }, [P('a', 'p1.pdf', 23), P('b', 'p2.pdf', 23)], new Set(['b'])).attach.id === 'b');
+  const ktie = pickPaper({ name: 'k.pdf', nums: nums(23) }, [P('a', 'p1.pdf', 23), P('b', 'p2.pdf', 23)]);
+  expect('match: two fit and nothing tells them apart: he is asked, with both as buttons', ktie.attach === null && ktie.ask.length === 2);
+  const knone = pickPaper({ name: 'k.pdf', nums: nums(23) }, [P('a', 'p1.pdf', 50)]);
+  expect('match: none fits: nothing to attach, nobody to ask', knone.attach === null && knone.ask === null);
+  expect('match: a paper that arrives picks among the waiting keys the same way', pickKey(P('a', '2026_NUET_Math_Wave2_Leaks.pdf', 23), [{ ...P('k1', '2026_NUET_Math_Wave1_Answers.pdf', 23) }, { ...P('k2', '2026_NUET_Math_Wave2_Answers.pdf', 23) }]).attach.id === 'k2');
+  expect('match: evidence adds up', evidence({ name: '2026_NUET_Math_Wave1_Answers.pdf' }, { id: 'a', name: '2026_NUET_Math_Wave1_Leaks.pdf' }, new Set(['a'])) === 7);
+  // the store: a key that waits, a paper that arrives, answers that attach and stay
+  const memk = new Map();
+  const kvk = { get: async (k) => (memk.has(k) ? JSON.parse(JSON.stringify(memk.get(k))) : null), set: async (k, v) => { memk.set(k, JSON.parse(JSON.stringify(v))); }, keys: async () => [...memk.keys()] };
+  await kvk.set(WORLD + keyRec.id, keyRec);
+  expect('store: a key dropped first is kept as a record of its own, waiting', (await storedKeys(kvk)).length === 1 && (await storedKeys(kvk))[0].props.attached_to === null && (await loadWorld(kvk)).has(keyRec.id));
+  await savePaper(kvk, wp);
+  const waiting = await papersWaiting(kvk, keyRec.props.sha256);
+  expect('store: the paper that arrives later is a paper that can take answers', waiting.length === 1 && waiting[0].id === wp.sourceId && waiting[0].nums.length === 12);
+  const waitingKeys = (await storedKeys(kvk)).filter((k) => !k.props.attached_to).map((k) => ({ id: k.id, name: k.props.name, nums: keyNums(k), rec: k }));
+  const took = pickKey(waiting[0], waitingKeys);
+  expect('store: it finds its key by the numbers', took.attach && took.attach.id === keyRec.id);
+  const kgot = await attachStored(kvk, wp.sourceId, took.attach.rec);
+  const kafter = await loadWorld(kvk);
+  const aq = (n) => kafter.get(`q:${'ef'.repeat(6)}-${n}`);
+  expect('store: every question gets its answer and its place on the key page; the source says where they came from', kgot.matched === 12 && kgot.total === 12 && aq(3).props.answer === pairs12[2][1] && aq(3).props.answer_at.box.length === 4 && kafter.get(wp.sourceId).props.answers_from.name === '2030_NUET_Math_Wave2_Answers.pdf' && kafter.get(wp.sourceId).props.answers_from.matched === 12);
+  expect('store: the key is marked attached; nothing is waiting any more', kafter.get(keyRec.id).props.attached_to === wp.sourceId && (await papersWaiting(kvk, 'other')).length === 0);
+  const kagain = await attachStored(kvk, wp.sourceId, kafter.get(keyRec.id));
+  const kafter2 = await loadWorld(kvk);
+  expect('store: dropping the key again changes nothing', kagain.matched === 12 && aq(3).v === kafter2.get(`q:${'ef'.repeat(6)}-3`).v && [...kafter2.keys()].length === [...kafter.keys()].length);
+  const bank3 = []; await loadWorldQuestions(bank3, kvk);
+  expect('store: the questions of an answered paper come with their answers and no key in the bank', bank3.length === 12 && bank3.every((x) => x.answer) && bank3.find((x) => x.qn === 3).answer === pairs12[2][1]);
+  expect('store: an answer past the options found is said on the question', (() => { const r = JSON.parse(JSON.stringify(wp.records)); const k2 = { ...keyRec, props: { ...keyRec.props, answers: { ...keyRec.props.answers, 1: 'H' } } }; applyKey(r, k2); return r.find((x) => x.kind === 'question' && x.props.n === 1).props.flags.some((f) => /the key says H/.test(f)); })());
+  // a paper re-read with its key's answers: the key's answers survive a replace
+  const oldParserPaper = JSON.parse(JSON.stringify(wp)); oldParserPaper.records.find((r) => r.kind === 'source').props.parser = 2;
+  expect('reread: a paper by an older reader is re-read even when its key is attached', rereadReason(oldParserPaper.records[0], oldParserPaper.records.filter((r) => r.kind === 'question')) === 'older reader' && rereadReason(keyRec, []) === null && rereadReason({ ...keyRec, props: { ...keyRec.props, parser: 2 } }, []) === 'older reader');
 }
