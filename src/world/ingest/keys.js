@@ -166,6 +166,7 @@ export function applyKey(records, keyRec) {
   }
   if (src) {
     src.props.answers_from = { name: keyRec.props.name, sha256: keyRec.props.sha256, matched, total: qs.length };
+    if (Array.isArray(src.props.flags)) src.props.flags = src.props.flags.filter((f) => !/no answer key found/i.test(typeof f === 'string' ? f : (f && f.text) || ''));
     if (!changed.includes(src)) changed.push(src);
   }
   return { matched, total: qs.length, changed };

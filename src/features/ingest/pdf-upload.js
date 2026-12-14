@@ -142,7 +142,18 @@ export async function ingestPdfs(files, kv, opts = {}) {
     if (results[i] || !isKeyJob(j)) continue;
     try { results[i] = { name: j.name, kind: 'key', ...(await commitKey(j, kv, ask, sameDrop)) }; } catch (e) { console.warn('pdf key', e); results[i] = { name: j.name, error: `${j.name}: could not be saved (${(e && e.message) || e})` }; }
   }
-  return results;
+  /* 4. a key that attached to a paper from this same drop: one line for the pair, no stale "no answer key" note */
+  results.forEach((r) => {
+    if (!r || r.kind !== 'key' || !r.attachedTo) return;
+    const p = results.find((x) => x && x.summary && x.sourceId === r.attachedTo);
+    if (!p) return;
+    p.summary.answers = r.matched;
+    p.summary.answersFrom = { name: r.name, matched: r.matched, total: r.total };
+    p.line = (p.reread ? 'Re-read with the newer reader: ' : '') + summaryLine(p.summary);
+    p.flags = (p.flags || []).filter((f) => !/no answer key found/i.test(f.text || ''));
+    r.merged = true;
+  });
+  return results.filter((r) => !(r && r.merged));
 }
 
 /** One file; the same as ingestPdfs([file]). */
@@ -194,7 +205,7 @@ async function commitPaper(j, kv, say, ask, sameDrop) {
     const got = await takeWaitingKey(kv, paper.sourceId, ask, sameDrop);
     if (got) { paper.summary.answers = got.matched; paper.summary.answersFrom = { name: got.name, matched: got.matched, total: got.total }; }
   }
-  return { reread: !!have, label: paper.summary.label, line: (have ? 'Re-read with the newer reader: ' : '') + summaryLine(paper.summary), flags: paper.summary.flagList, summary: paper.summary, problems: paper.problems };
+  return { reread: !!have, sourceId: paper.sourceId, label: paper.summary.label, line: (have ? 'Re-read with the newer reader: ' : '') + summaryLine(paper.summary), flags: paper.summary.flagList, summary: paper.summary, problems: paper.problems };
 }
 
 /** A stored paper with unanswered questions: is one of the keys that are waiting its own? */
@@ -242,5 +253,5 @@ async function commitKey(j, kv, ask, sameDrop) {
   await kv.set('world:' + rec.id, rec);
   if (!paper) return { line: 'Answer key saved \u2014 it will attach when its paper is added', flags: [] };
   const r = await attachStored(kv, paper.id, rec);
-  return { line: `Answer key for ${paper.label} \u2014 attached (${r.matched}/${r.total})`, flags: [], attachedTo: paper.id };
+  return { line: `Answer key for ${paper.label} \u2014 attached (${r.matched}/${r.total})`, flags: [], attachedTo: paper.id, matched: r.matched, total: r.total };
 }
