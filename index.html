@@ -761,6 +761,8 @@
     .s1Btn:active, .s1Press:active { transform:translateY(1px) scale(1.03,.94); }
     .s1Star { all:unset; box-sizing:border-box; height:26px; padding:0 6px; border-radius:8px; display:flex; align-items:center; cursor:pointer; color:var(--k); }
     .s1Star.on { background:#F6E6D0; } .s1Star.on svg { fill:var(--yel); }
+    .s1Page { all:unset; box-sizing:border-box; height:26px; padding:0 8px 0 6px; border-radius:8px; display:flex; align-items:center; gap:4px; cursor:pointer; color:var(--k); font:500 12px Fredoka, sans-serif; white-space:nowrap; }
+    .s1Page:hover { background:#F6E6D0; }
     .s1Body { margin-top:12px; display:flex; gap:12px; align-items:flex-start; }
     .s1Body > .s1Q { flex:1; }
     .s1Photo { display:block; width:100%; object-fit:contain; border-radius:10px; background:#fff; }
@@ -914,6 +916,7 @@
 <div class="menu" id="moreMenu" role="menu">
   <div class="menu-head">NUET</div>
   <button class="mi" id="openNuetBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M12 9v6M9 12h6"/></svg><span>Add NUET questions</span></button>
+  <button class="mi" id="openPaperBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/><path d="M9 13h6M9 17h4"/></svg><span>Open a paper</span></button>
   <div class="menu-head">This board</div>
   <button class="mi" id="tabPhotosBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M4 16l5-5 4 4 2.5-2.5L20 17"/></svg><span>Photos <span class="mut">(<span id="photoCount">0</span>)</span></span></button>
   <button class="mi" id="replayBtn"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 108-8c-2.5 0-4.6 1.1-6 2.8"/><path d="M4 3.5V7h3.5"/></svg><span>Replay the board</span></button>

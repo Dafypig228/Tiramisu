@@ -291,9 +291,12 @@ let openSurface = null;
  * the only one and the function form goes.
  *
  * @param {Surface|(() => Surface)} surfaceOrFn
+ * @returns {Surface|(() => Surface)|null} what was open before, to hand back to `open` later
  */
 export function open(surfaceOrFn) {
+  const was = openSurface;
   openSurface = surfaceOrFn;
+  return was;
 }
 
 /** @returns {Surface|null} What is open right now. */
@@ -311,6 +314,10 @@ export function surface() {
 export function storageKey(s = surface()) {
   if (!s || !s.id) return null;
   if (s.kind === 'card') return `room_${s.room || 'LOCAL'}_q_${s.id}`;
+  // A PDF page: `id` is the file's sha256, `page` counts from 1. A surface with no page
+  // (the Desk's descriptor while the paper is open) has no key: it is many pages, and each
+  // page is saved on its own by desk/pdf, under the key this gives it.
+  if (s.kind === 'page_norm') return Number.isInteger(s.page) && s.page >= 1 ? `pdfink:${s.id}:${s.page}` : null;
   return null;
 }
 
@@ -405,47 +412,132 @@ export async function readBoardOf(id) {
  * same question keeps the stack, which is what the site has always done.
  * ------------------------------------------------------------------ */
 
-/** @type {Object<string, Array>} */
-const undoStacks = {};
-/** @type {Object<string, Array>} */
-const redoStacks = {};
 const UNDO_DEPTH = 80;
 
-/** @type {{ key: string, before: Map<string,string>, remote: Set<string> }|null} */
-let undoOpen = null;
-
-/** @type {(() => boolean)|null} */
-let isDrawing = null;
-/** @type {(() => void)|null} */
-let afterChange = null;
-
 /**
- * What the undo stack needs from the screen it is under.
- * @param {{ isDrawing?: () => boolean, afterChange?: () => void }} fns
- *   `isDrawing` keeps an entry open while a stroke is still being drawn;
- *   `afterChange` is what the screen does once an undo or a redo has been
- *   applied — clear the selection, repaint, save, tell the room.
+ * An undo stack over one array of objects.
+ *
+ * The board has one (below, over `objects`). The PDF Desk makes its own over
+ * the ink of the paper that is open, so that its undo is this same code (his
+ * undo never removes a peer's stroke, an entry holds only what his own act
+ * changed, redo is cleared by a new act) and does not borrow the board's array.
+ *
+ * @param {Object} deps
+ * @param {() => Object[]} deps.objects  the array to watch; its contents change, the array itself must not be replaced
+ * @param {() => string} deps.key  the bucket entries belong to (the thing being worked on)
  */
-export function bindUndo({ isDrawing: drawing = null, afterChange: after = null } = {}) {
-  isDrawing = drawing;
-  afterChange = after;
+export function createUndo(deps) {
+  /** @type {Object<string, Array>} */
+  const undoStacks = {};
+  /** @type {Object<string, Array>} */
+  const redoStacks = {};
+  /** @type {{ key: string, before: Map<string,string>, remote: Set<string>, ex?: string }|null} */
+  let undoOpen = null;
+  /** @type {(() => boolean)|null} */
+  let isDrawing = null;
+  /** @type {(() => void)|null} */
+  let afterChange = null;
+  /**
+   * One piece of state outside the objects that rides along with an undo step
+   * (S1 uses it for where the card sits, so undoing a drag puts the card back
+   * together with the ink it carried). `get` returns something JSON-able; `set`
+   * puts a value back. A step only carries it if it changed during that step.
+   * @type {{ get: () => any, set: (v: any) => void }|null}
+   */
+  let extraState = null;
+  /** An open step is kept open (not closed on the next turn) while a gesture that is not a stroke goes on. */
+  let held = false;
+
+  const list = () => deps.objects();
+  const objMap = () => new Map(list().filter((o) => o && o.id).map((o) => [o.id, JSON.stringify(o)]));
+
+  /** Close the open entry and keep it, if his action actually changed anything. */
+  function close() {
+    const e = undoOpen;
+    if (!e) return;
+    undoOpen = null;
+    const now = objMap();
+    const ids = new Set([...e.before.keys(), ...now.keys()]);
+    const changes = [];
+    ids.forEach((id) => {
+      if (!e.remote.has(id) && e.before.get(id) !== now.get(id)) {
+        changes.push([id, e.before.has(id) ? e.before.get(id) : null]);
+      }
+    });
+    const exNow = extraState ? JSON.stringify(extraState.get()) : undefined;
+    const exChanged = e.ex !== undefined && e.ex !== exNow;
+    if (!changes.length && !exChanged) return;
+    if (exChanged) changes.ex = { v: JSON.parse(e.ex) };
+    const u = undoStacks[e.key] || (undoStacks[e.key] = []);
+    u.push(changes);
+    if (u.length > UNDO_DEPTH) u.shift();
+    redoStacks[e.key] = [];
+  }
+
+  /** Start an entry: call it before changing anything. */
+  function push() {
+    close();
+    const e = undoOpen = { key: deps.key(), before: objMap(), remote: new Set(), ex: extraState ? JSON.stringify(extraState.get()) : undefined };
+    // An action that is one gesture (a stroke, a drag) keeps the entry open
+    // until the gesture ends; anything else closes on the next turn of the loop.
+    setTimeout(() => { if (undoOpen === e && !held && !(isDrawing && isDrawing())) close(); }, 0);
+  }
+
+  /** Apply a list of [id, json|null] and return the list that undoes it. */
+  function applyChanges(changes) {
+    const objects = list();
+    const inv = [];
+    if (changes.ex && extraState) { inv.ex = { v: extraState.get() }; extraState.set(changes.ex.v); }
+    changes.forEach(([id, json]) => {
+      const i = objects.findIndex((o) => o.id === id);
+      inv.push([id, i >= 0 ? JSON.stringify(objects[i]) : null]);
+      if (json === null) { if (i >= 0) objects.splice(i, 1); }
+      else { const o = JSON.parse(json); if (i >= 0) objects[i] = o; else objects.push(o); }
+    });
+    return inv;
+  }
+
+  return {
+    /**
+     * What the stack needs from the screen it is under.
+     * `isDrawing` keeps an entry open while a stroke is still being drawn;
+     * `afterChange` is what the screen does once an undo or a redo has been
+     * applied — clear the selection, repaint, save, tell the room.
+     * @param {{ isDrawing?: () => boolean, afterChange?: () => void }} fns
+     * @returns {() => void} puts back what was bound before
+     */
+    bind({ isDrawing: drawing = null, afterChange: after = null } = {}) {
+      const was = { isDrawing, afterChange };
+      isDrawing = drawing;
+      afterChange = after;
+      return () => { isDrawing = was.isDrawing; afterChange = was.afterChange; };
+    },
+    bindExtra(api) { extraState = api; },
+    hold(on) { held = !!on; },
+    close,
+    push,
+    /** Throw the open entry away — the action it was for did not happen. */
+    drop() { undoOpen = null; },
+    /** A peer changed this object while his entry was open: it is not his to undo. */
+    noteRemote(id) { if (undoOpen && id) undoOpen.remote.add(id); },
+    /** Undo his last act on what is open. */
+    undo() {
+      close();
+      const key = deps.key(), u = undoStacks[key];
+      if (!u || !u.length) return;
+      (redoStacks[key] || (redoStacks[key] = [])).push(applyChanges(u.pop()));
+      if (afterChange) afterChange();
+    },
+    /** Redo it. */
+    redo() {
+      close();
+      const key = deps.key(), r = redoStacks[key];
+      if (!r || !r.length) return;
+      (undoStacks[key] || (undoStacks[key] = [])).push(applyChanges(r.pop()));
+      if (afterChange) afterChange();
+    },
+  };
 }
-
-/**
- * One piece of state outside the objects that rides along with an undo step
- * (S1 uses it for where the card sits, so undoing a drag puts the card back
- * together with the ink it carried). `get` returns something JSON-able; `set`
- * puts a value back. A step only carries it if it changed during that step.
- * @type {{ get: () => any, set: (v: any) => void }|null}
- */
-let extraState = null;
-/** An open step is kept open (not closed on the next turn) while a gesture that is not a stroke goes on. */
-let held = false;
-
-/** @param {{ get: () => any, set: (v: any) => void }|null} api */
-export function bindUndoExtra(api) { extraState = api; }
-/** Keep the open step open across turns (a card drag) or let it close again. @param {boolean} on */
-export function holdUndo(on) { held = !!on; }
 
 /** The bucket these entries belong to: the thing being worked on, not the room. */
 function undoKey() {
@@ -453,79 +545,27 @@ function undoKey() {
   return (s && s.id) || '';
 }
 
-function objMap() {
-  return new Map(objects.filter((o) => o && o.id).map((o) => [o.id, JSON.stringify(o)]));
-}
+const main = createUndo({ objects: () => objects, key: undoKey });
 
+/**
+ * What the undo stack needs from the screen it is under.
+ * @param {{ isDrawing?: () => boolean, afterChange?: () => void }} fns
+ * @returns {() => void} puts back what was bound before
+ */
+export function bindUndo(fns) { return main.bind(fns); }
+/** @param {{ get: () => any, set: (v: any) => void }|null} api */
+export function bindUndoExtra(api) { main.bindExtra(api); }
+/** Keep the open step open across turns (a card drag) or let it close again. @param {boolean} on */
+export function holdUndo(on) { main.hold(on); }
 /** Close the open entry and keep it, if his action actually changed anything. */
-export function closeUndo() {
-  const e = undoOpen;
-  if (!e) return;
-  undoOpen = null;
-  const now = objMap();
-  const ids = new Set([...e.before.keys(), ...now.keys()]);
-  const changes = [];
-  ids.forEach((id) => {
-    if (!e.remote.has(id) && e.before.get(id) !== now.get(id)) {
-      changes.push([id, e.before.has(id) ? e.before.get(id) : null]);
-    }
-  });
-  const exNow = extraState ? JSON.stringify(extraState.get()) : undefined;
-  const exChanged = e.ex !== undefined && e.ex !== exNow;
-  if (!changes.length && !exChanged) return;
-  if (exChanged) changes.ex = { v: JSON.parse(e.ex) };
-  const u = undoStacks[e.key] || (undoStacks[e.key] = []);
-  u.push(changes);
-  if (u.length > UNDO_DEPTH) u.shift();
-  redoStacks[e.key] = [];
-}
-
+export function closeUndo() { main.close(); }
 /** Start an entry: call it before changing anything. */
-export function pushUndo() {
-  closeUndo();
-  const e = undoOpen = { key: undoKey(), before: objMap(), remote: new Set(), ex: extraState ? JSON.stringify(extraState.get()) : undefined };
-  // An action that is one gesture (a stroke, a drag) keeps the entry open
-  // until the gesture ends; anything else closes on the next turn of the loop.
-  setTimeout(() => { if (undoOpen === e && !held && !(isDrawing && isDrawing())) closeUndo(); }, 0);
-}
-
+export function pushUndo() { main.push(); }
 /** Throw the open entry away — the action it was for did not happen. */
-export function dropUndo() {
-  undoOpen = null;
-}
-
+export function dropUndo() { main.drop(); }
 /** A peer changed this object while his entry was open: it is not his to undo. */
-export function noteRemote(id) {
-  if (undoOpen && id) undoOpen.remote.add(id);
-}
-
-/** Apply a list of [id, json|null] and return the list that undoes it. */
-function applyChanges(changes) {
-  const inv = [];
-  if (changes.ex && extraState) { inv.ex = { v: extraState.get() }; extraState.set(changes.ex.v); }
-  changes.forEach(([id, json]) => {
-    const i = objects.findIndex((o) => o.id === id);
-    inv.push([id, i >= 0 ? JSON.stringify(objects[i]) : null]);
-    if (json === null) { if (i >= 0) objects.splice(i, 1); }
-    else { const o = JSON.parse(json); if (i >= 0) objects[i] = o; else objects.push(o); }
-  });
-  return inv;
-}
-
+export function noteRemote(id) { main.noteRemote(id); }
 /** Undo his last act on what is open. */
-export function undo() {
-  closeUndo();
-  const key = undoKey(), u = undoStacks[key];
-  if (!u || !u.length) return;
-  (redoStacks[key] || (redoStacks[key] = [])).push(applyChanges(u.pop()));
-  if (afterChange) afterChange();
-}
-
+export function undo() { main.undo(); }
 /** Redo it. */
-export function redo() {
-  closeUndo();
-  const key = undoKey(), r = redoStacks[key];
-  if (!r || !r.length) return;
-  (undoStacks[key] || (undoStacks[key] = [])).push(applyChanges(r.pop()));
-  if (afterChange) afterChange();
-}
+export function redo() { main.redo(); }

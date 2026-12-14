@@ -194,8 +194,12 @@ expect('a room board has no older key to fall back to',
   board.storageKeys({ kind: 'card', id: 'q1', room: 'WXYZ' }).length === 1);
 expect('nothing open is not a key', board.storageKey({ kind: 'card', id: null }) === null
   && board.storageKeys({ kind: 'card', id: null }).length === 0);
+expect('a PDF page is kept under pdfink:<sha256>:<page>',
+  board.storageKey({ kind: 'page_norm', id: 'ab12', page: 3 }) === 'pdfink:ab12:3');
+expect('a PDF with no page open is not a key (each page is saved on its own)',
+  board.storageKey({ kind: 'page_norm', id: 'ab12' }) === null);
 expect('a kind the store does not keep yet is not a key',
-  board.storageKey({ kind: 'page_norm', id: 'src:a', page: 3 }) === null);
+  board.storageKey({ kind: 'study', id: 'x', page: 3 }) === null);
 
 // open() asked through a function follows what is open
 let openQ = 'q1';
@@ -552,6 +556,14 @@ try {
   await runIngestChecks(expect);
 } catch (e) {
   fail(`tools/check_ingest.mjs: ${e.stack || e.message}`);
+}
+
+// ---- 8. PDF Desk: the grid, the pages, the canvas caps, the answer tabs, the files, the ink on a page ----
+try {
+  const { runDeskChecks } = await import(pathToFileURL(join(root, 'tools/check_desk.mjs')).href);
+  await runDeskChecks(expect);
+} catch (e) {
+  fail(`tools/check_desk.mjs: ${e.stack || e.message}`);
 }
 
 // ---- report ----

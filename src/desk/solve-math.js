@@ -161,6 +161,7 @@ const svg = (d, w = 10, sw = 3.4) => `<svg aria-hidden="true" width="${w}" heigh
  * @param {(world:{x:number,y:number}) => void} deps.copyFigure
  * @param {(rect:{x:number,y:number,w:number,h:number}) => ({move:(dx:number,dy:number)=>void, end:()=>void}|null)} [deps.grabInk]
  *        takes the board objects whose centre is inside the card's rect; move(dx, dy) is the offset from where the grab began
+ * @param {(q:Object) => void} [deps.openPage]  open an ingested question's paper at its page (the PDF Desk)
  * @param {(el:Element) => void} deps.renderMath
  * @param {(s:string) => void} deps.toast
  */
@@ -221,6 +222,7 @@ export function createSolveMath(deps) {
           <button type="button" class="s1Btn s1-hit" data-fs="-1" aria-label="Smaller text">−</button>
           <span class="s1FsN"></span>
           <button type="button" class="s1Btn s1-hit" data-fs="1" aria-label="Bigger text">+</button></span>
+        ${deps.openPage && S.q.world && S.q.place ? `<button type="button" class="s1Page s1Press s1-hit" aria-label="Open this question on its page" title="Open its paper at page ${S.q.place.page}"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4"/></svg><span>page ${S.q.place.page}</span></button>` : ''}
         <button type="button" class="s1Star s1Press s1-hit" aria-label="Star this question" title="Star it to find it again"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg></button>
       </div>
       <div class="s1Body"></div>
@@ -242,6 +244,8 @@ export function createSolveMath(deps) {
     });
     root.querySelectorAll('[data-fs]').forEach((b) => b.addEventListener('click', () => setFs(fs + Number(b.dataset.fs))));
     root.querySelector('.s1Star').addEventListener('click', () => { deps.toggleStar(); paintStar(); });
+    const pg = root.querySelector('.s1Page');
+    if (pg) pg.addEventListener('click', () => deps.openPage(S.q));
     renderBody();
   }
   function paintStar() {

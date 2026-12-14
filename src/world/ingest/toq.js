@@ -84,7 +84,7 @@ export function worldToQ(rec, recs) {
     const letters = Object.keys(p.options || {});
     return {
       id: rec.id, topic: 'NUET \u00b7 ' + (p.skill === 'CT' ? 'Critical thinking' : 'Problem solving'), difficulty: '', num: `${short} \u00b7 Q${p.n}`,
-      paper: rec.origin.source, paperShort: short, year: src ? paperYear(src.props.name, src.props.pdf_year) : null, qn: p.n,
+      paper: rec.origin.source, paperShort: short, year: src ? paperYear(src.props.name, src.props.pdf_year) : null, qn: p.n, place: rec.origin.place || null,
       search: [p.text, ...Object.values(p.options || {})].join(' ').toLowerCase(),
       prompt: '', photo: true, world: true, exam: 'nuet', type: 'mcq',
       choices: Object.fromEntries((letters.length ? letters : ['A', 'B', 'C', 'D', 'E']).map((L) => [L, ''])),
@@ -103,6 +103,7 @@ export function worldToQ(rec, recs) {
     paperShort: short,
     year: src ? paperYear(src.props.name, src.props.pdf_year) : null,
     qn: p.n,
+    place: rec.origin.place || null,
     search: [p.text, pass ? pass.props.text : '', ...Object.values(p.options || {}), ...(p.tables || []).flat(2)].join(' ').toLowerCase(),
     prompt: passage + stem,
     type: 'mcq',

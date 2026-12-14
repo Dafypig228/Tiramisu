@@ -12,6 +12,7 @@ import {
 import { drawGrid, drawGridPoint, gridAt, snapToGrid } from './src/desk/grid.js';
 import { trySnap } from './src/desk/snap.js';
 import { drawMark, drawPoly, drawStamp } from './src/desk/strokes.js';
+import { paintStroke, scribbleBox } from './src/desk/ink.js';
 import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
@@ -27,6 +28,8 @@ import { ingestPdfs } from './src/features/ingest/pdf-upload.js';
 import { groupByPaper, nuetMatch, paperChips, paperKeyOf, parseSearch, qnOf } from './src/world/ingest/picker.js';
 import { createAccount, parseAuthReturn } from './src/core/account.js';
 import { createSync, settingsAreDefault } from './src/core/sync.js';
+import { deskState } from './src/desk/pdf/state.js';
+import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
 
 (function () {
   initIdentity();   // who he is, before anything reads it
@@ -243,6 +246,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     // Called with what the pull wrote, so the screen can catch up.
     onApplied: async (info) => {
       try {
+        if (deskState.onSynced) { const ks = info.kv.filter(k => k.startsWith('pdfink:') || k.startsWith('pdfsplit:')); if (ks.length) deskState.onSynced(ks); } // ink on a paper that is open on the Desk
         if (info.kv.some(k => k.startsWith('world:'))) { // an ingested paper arrived from another device
           if (await loadWorldQuestions(QUESTIONS, { get: idbGet, keys: idbKeys })) {
             try { QUESTIONS.forEach(q => { if (!TOPICS.includes(q.topic)) TOPICS.push(q.topic); }); } catch (e) {}
@@ -1266,12 +1270,14 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
     zoomAt(x, y, Math.exp(-Math.max(-45, Math.min(45, dy)) * speed));
   }
   window.addEventListener('wheel', (e) => {
+    if (deskState.open) return;   // the PDF Desk has its own wheel
     if (!(e.ctrlKey || e.metaKey)) return;
     e.preventDefault(); e.stopPropagation();
     if (e.target.closest && e.target.closest('.side-drawer, .modal')) return;
     ctrlWheelZoom(e, e.clientX, e.clientY);
   }, { passive: false, capture: true });
   window.addEventListener('keydown', (e) => {
+    if (deskState.open) return;   // the PDF Desk handles its own keys
     if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
     if (['Equal', 'NumpadAdd', 'Minus', 'NumpadSubtract', 'Digit0', 'Numpad0'].includes(e.code)) {
       e.preventDefault();
@@ -1395,12 +1401,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
       if (liveIds.has(o.id)) continue; // someone else is editing it — their live version is drawn below
       targetCtx.save();
       if (o.type === 'stroke') {
-        if (o.points.length >= 2) {
-          targetCtx.strokeStyle = o.color; targetCtx.lineWidth = o.width; targetCtx.lineCap = 'round'; targetCtx.lineJoin = 'round'; targetCtx.globalAlpha = o.alpha || 1;
-          targetCtx.beginPath(); targetCtx.moveTo(o.points[0].x, o.points[0].y);
-          for (let i = 1; i < o.points.length - 1; i++) targetCtx.quadraticCurveTo(o.points[i].x, o.points[i].y, (o.points[i].x + o.points[i + 1].x) / 2, (o.points[i].y + o.points[i + 1].y) / 2);
-          targetCtx.lineTo(o.points[o.points.length - 1].x, o.points[o.points.length - 1].y); targetCtx.stroke();
-        }
+        paintStroke(targetCtx, o);   // desk/ink.js: the same painter the PDF Desk uses
       } else if (o.type === 'line') {
         targetCtx.strokeStyle = o.color; targetCtx.lineWidth = o.width || 2.5; targetCtx.lineCap = 'round';
         if (o.dashed) targetCtx.setLineDash([7, 5]);
@@ -3107,7 +3108,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
       box.appendChild(wrap);
     });
     try {
-      const results = await ingestPdfs(pdfs, kv, { onStatus: (t) => { line.textContent = t; }, ask });
+      const results = await ingestPdfs(pdfs, kv, { onStatus: (t) => { line.textContent = t; }, ask, keepFile: (sha, buf) => pdfFiles.put(sha, buf) });
       line.textContent = results.map(r => r.error || r.line).join('\n');
       results.forEach(r => (r.flags || []).forEach(fl => { const li = document.createElement('li'); li.textContent = (results.length > 1 ? r.name + ' \u00b7 ' : '') + (fl.n ? 'Q' + fl.n + ': ' : '') + fl.text; list.appendChild(li); }));
       if (results.some(r => !r.error && !r.already)) {
@@ -3551,6 +3552,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
 
   /* ==================== SHORTCUTS (e.code) ==================== */
   window.addEventListener('keydown', (e) => {
+    if (deskState.open) return;   // the PDF Desk handles its own keys
     if (listeningKeybind) {
       e.preventDefault(); settings.keybinds[listeningKeybind] = e.code; listeningKeybind = null; saveSettings(); populateSettingsUI(); toast('Shortcut updated'); return;
     }
@@ -3594,7 +3596,7 @@ import { createSync, settingsAreDefault } from './src/core/sync.js';
       else if (e.code === kb.timer) document.getElementById('timerBtn').click();
     }
   });
-  window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spaceHeld = false; setTool(tool, shapeType); } if (e.key === '?' || e.code === 'Slash') keysHelpUp(); });
+  window.addEventListener('keyup', (e) => { if (deskState.open) return; if (e.code === 'Space') { spaceHeld = false; setTool(tool, shapeType); } if (e.key === '?' || e.code === 'Slash') keysHelpUp(); });
 
   /* ==================== BOOT ==================== */
   window.addEventListener('DOMContentLoaded', async () => {
@@ -4235,20 +4237,9 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
 
   // ---- Scribble to erase: scratch back and forth over your own ink with the pen and it's gone ----
   function scribbleTargets(s) {
-    const P = s.points; if (!P || P.length < 12) return null;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, L = 0;
-    P.forEach((p, i) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
-    const w = x1 - x0, h = y1 - y0, ext = Math.max(w, h);
-    if (ext < 18 / cam.z || L < 3.2 * ext) return null;
-    const ax = w >= h ? 'x' : 'y', span = ax === 'x' ? w : h, minLeg = span * 0.25;
-    let flips = 0, dir = 0, legStart = P[0][ax];
-    for (let i = 1; i < P.length; i++) {
-      const d = Math.sign(P[i][ax] - P[i - 1][ax]); if (!d) continue;
-      if (dir && d !== dir && Math.abs(P[i - 1][ax] - legStart) > minLeg) { flips++; legStart = P[i - 1][ax]; }
-      if (!dir || d !== dir) dir = d;
-    }
-    if (flips < 5) return null; // a scratch-out goes back and forth at least three times
-    const pad = (s.width || 3) * 1.5, bx0 = x0 - pad, by0 = y0 - pad, bx1 = x1 + pad, by1 = y1 + pad;
+    const sb = scribbleBox(s.points, s.width, cam.z);   // desk/ink.js: is it a scratch-out, and over what
+    if (!sb) return null;
+    const bx0 = sb.x0, by0 = sb.y0, bx1 = sb.x1, by1 = sb.y1;
     const inBox = (p) => p.x >= bx0 && p.x <= bx1 && p.y >= by0 && p.y <= by1;
     return objects.filter(o => {
       if (o === s || o.id === s.id || ['pin', 'grid', 'image'].includes(o.type)) return false;
@@ -4473,10 +4464,34 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   }
   window.__tiramisuFeel = true;
 
+  /* ==================== PDF DESK (src/desk/pdf) ==================== */
+  // A paper as its real pages, to write on. The files are kept in OPFS and in his account (desk/pdf/files.js);
+  // the Desk itself is loaded the first time a paper is opened.
+  const pdfFiles = createPdfFiles({
+    store: opfsStore(), getSession: currentSession, storage: localStorage,
+    persist: () => (navigator.storage && navigator.storage.persist ? navigator.storage.persist() : null),
+  });
+  let pdfDeskP = null;
+  const pdfDesk = () => pdfDeskP || (pdfDeskP = import('./src/desk/pdf/desk.js').then((m) => m.createPdfDesk({
+    kv: { get: idbGet, set: idbSet, keys: idbKeys }, files: pdfFiles,
+    getInk: () => ({ tool, color: inkColor, width: inkWidth }),
+    setTool: (t) => setTool(t),
+    setColor: (c) => { inkColor = c; renderColorPaletteNew(); },
+    setWidth: (w) => { const b = document.querySelector(`#inkStyleBar .tbtn[data-width="${w}"]`); if (b) b.click(); },
+    colors: () => [myColor(), ...settings.colors.filter(c => c.toLowerCase() !== myColor().toLowerCase())],
+    clientId: () => clientId, settings: () => settings, toast,
+  })));
+  function openPaper(sha, page) { return pdfDesk().then((d) => d.open({ sha, page })).catch((e) => { console.warn('pdf desk', e); toast('The paper could not be opened'); }); }
+  document.getElementById('openPaperBtn').onclick = () => {
+    document.getElementById('moreMenu').classList.remove('show');
+    pdfDesk().then((d) => d.openList(document.getElementById('moreBtn'))).catch((e) => { console.warn('pdf desk', e); toast('The papers could not be listed'); });
+  };
+
   /* ==================== NUET: S1 solving page ==================== */
   // The page itself is src/desk/solve-math.js. It is handed the board and the answer code; it never reaches for them.
   const solve = createSolveMath({
     mount: worldLayer, clockBefore: $('timerBar'), storage: localStorage, cam, screenToWorld,
+    openPage: (q) => openPaper(String(q.source).replace(/^src:/, ''), q.place && q.place.page),
     objects: () => objects,
     removeInk: (keep, undoable) => { if (undoable) pushUndo(); keepObjects(keep); if (undoable) { closeUndo(); renderBoard(); saveWorkspace(); broadcastBoard(); } },
     setAnswer,

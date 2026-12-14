@@ -92,8 +92,9 @@ async function renderCrops(doc, paper, onStatus) {
  *
  * @param {File[]} files
  * @param {{get:Function,set:Function,keys:Function}} kv  the board store (core/db.js)
- * @param {{onStatus?: (text:string) => void, ask?: (question:string, choices:{id:string,label:string}[]) => Promise<string|null>}} [opts]
+ * @param {{onStatus?: (text:string) => void, ask?: (question:string, choices:{id:string,label:string}[]) => Promise<string|null>, keepFile?: (sha256:string, bytes:ArrayBuffer, name:string) => Promise<any>}} [opts]
  *   ask: called at most once per key that fits several papers equally; null (or no ask) leaves the key waiting
+ *   keepFile: called with every PDF dropped, new or already known (the PDF Desk keeps the file: desk/pdf/files.js)
  * @returns {Promise<{ already?: boolean, reread?: boolean, kind?: string, error?: string, label?: string, line?: string, flags?: {n:number|null,text:string}[], summary?: Object, name: string }[]>}
  */
 export async function ingestPdfs(files, kv, opts = {}) {
@@ -107,6 +108,7 @@ export async function ingestPdfs(files, kv, opts = {}) {
     try {
       job.buf = await file.arrayBuffer();
       job.sha = await sha256Hex(job.buf);
+      if (opts.keepFile) { try { await opts.keepFile(job.sha, job.buf.slice(0), job.name); } catch (e) { console.warn('keep pdf', e); } }
       job.have = await findSource(kv, job.sha);
       if (job.have) {
         job.isKey = job.have.props.role === 'answer_key';
