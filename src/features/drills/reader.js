@@ -165,6 +165,7 @@ function saveHand() {
  * Load his samples (or, the first time, the local seed). Call once before reading.
  * @param {Storage} [storage]
  */
+const SEEDED_KEY = 'tira.handSeeded';
 export async function initReader(storage = globalThis.localStorage) {
   store = storage || null;
   let loaded = 0;
@@ -177,11 +178,13 @@ export async function initReader(storage = globalThis.localStorage) {
       }
     }
   } catch { /* unreadable: start again from the seed */ }
-  if (loaded) return;
+  // His own digits and minus signs from the reader test, learned once per browser even if
+  // something was already learned there (a browser that started on the built-in shapes).
+  if (store && store.getItem(SEEDED_KEY)) return;
   try {
-    // Absent on GitHub Pages (data/local/ is not in the repo): the catch below is the normal case there.
-    const seed = (await import('../../../data/local/hand-seed.js')).default;
+    const seed = (await import('./hand-seed.js')).default;
     for (const x of seed) learnQuiet(x.t, x.s);
     saveHand();
+    if (store) store.setItem(SEEDED_KEY, '1');
   } catch { /* no seed: built-in shapes */ }
 }
