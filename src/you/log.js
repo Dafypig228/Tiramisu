@@ -10,7 +10,8 @@
  * computed from entries a human can open. If a number cannot be traced back to
  * entries here, it does not get shown.
  *
- * Contract only. Nothing writes through this yet.
+ * Contract, plus the smallest writer (`appendLog` below): one localStorage list on this
+ * device. No sync, no reading it back into state. The first writer is the pen drills.
  */
 
 /** Bumped when the shape of an entry changes. Every entry carries it. */
@@ -133,4 +134,27 @@ export function validate(entries) {
     }
   }
   return { ok: problems.length === 0, problems };
+}
+
+/** The one localStorage list the entries are appended to. */
+export const LOG_KEY = 'tira.log';
+
+/**
+ * Append one entry to the log on this device. The entry is checked against the
+ * contract first; one that fails is not written.
+ * @param {Storage} storage
+ * @param {string} verb @param {string} object
+ * @param {{ set?: string, attempt?: number, result?: string, data?: Object }} [rest]
+ * @returns {LogEntry|null} the entry written, or null
+ */
+export function appendLog(storage, verb, object, rest = {}) {
+  const t = Date.now();
+  const e = { id: `${t.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, t, verb, object, ...rest, v: LOG_SCHEMA_VERSION };
+  if (validateEntry(e).length) return null;
+  try {
+    const list = JSON.parse(storage.getItem(LOG_KEY) || '[]');
+    list.push(e);
+    storage.setItem(LOG_KEY, JSON.stringify(list));
+    return e;
+  } catch { return null; }
 }

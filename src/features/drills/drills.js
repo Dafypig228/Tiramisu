@@ -1,0 +1,462 @@
+/**
+ * features/drills/drills.js — the pen theme drills. Accepted design: drills-ref/Drill-Pen.
+ *
+ * One card on a plain board: a skill chip, the question, a thin pace bar. No buttons, no
+ * answer box, no keyboard. He writes the answer anywhere with the pen and submits it with a
+ * double underline or a loop; a straight line across the card skips; a scribble erases.
+ * What he wrote is read by reader.js. Right: the card flies off. A skip or the end of the
+ * round with the card open is the only miss; a misread or "simplify further" is just a tag
+ * and he writes again. A skipped card comes back after three others in the same round.
+ *
+ * Own screen, own canvas of ink (an SVG here), own pointer handlers: it never touches the
+ * main board's objects, strokes or undo, and nothing runs on the main board's stroke path.
+ * Drills do not go into FSRS. Every answer goes to the log (`drill.answer`).
+ *
+ * Storage (all localStorage, injected): tira.drillDay {d, n} rounds done today,
+ * tira.drillStats per-item misses/slow answers (weights the next items), tira.drillAnswers
+ * how many answers he has submitted in total (the gesture hint goes after 2),
+ * tira.hand (reader.js), tira.log (you/log.js).
+ *
+ * No DOM at import time: tools/check.mjs imports this file in Node and tests the gesture
+ * classifiers below.
+ */
+import { readAnswer, learnFromSeen, initReader, box } from './reader.js';
+import { SKILLS, SKILL_NAMES, val, near, nextItem, noteResult } from './items.js';
+import { appendLog } from '../../you/log.js';
+
+export const ROUND_SECS = 60;
+export const ROUNDS_PER_DAY = 3;
+export const HINT_UNTIL = 2;                  // the gesture row goes after this many submitted answers
+const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers';
+
+/* ---------- pen gestures (ported unchanged from the prototype) ---------- */
+const sbox = (s) => box([s]);
+function plen(s) { let d = 0; for (let i = 1; i < s.length; i++) d += Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]); return d; }
+export function isLoop(s) { const b = sbox(s); if (s.length < 8 || b.w < 34 || b.h < 26) return false; return Math.hypot(s[0][0] - s[s.length - 1][0], s[0][1] - s[s.length - 1][1]) < .3 * Math.max(b.w, b.h) && plen(s) > 2.2 * Math.max(b.w, b.h); }
+function inPoly(x, y, P) { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, yi] = P[i], [xj, yj] = P[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
+export function isStraight(s) { const ch = Math.hypot(s[s.length - 1][0] - s[0][0], s[s.length - 1][1] - s[0][1]); return ch > 280 && plen(s) / ch < 1.12; }
+export function isScribble(s) { let rev = 0, dir = 0, ext = s[0][0]; for (const [x] of s) { const d = Math.sign(x - ext); if (Math.abs(x - ext) >= 10) { if (dir && d !== dir) rev++; dir = d; ext = x; } else if ((dir > 0 && x > ext) || (dir < 0 && x < ext)) ext = x; } return rev >= 4; }
+export function isFlat(s) { const b = sbox(s); return b.w > 36 && b.h < b.w * .22 && plen(s) < b.w * 1.25; }
+// the written answer that sits on a line: ink just above it, grown upward while the ink keeps touching
+export function above(ink, x0, x1, y) {
+  const pool = ink.filter((k) => !k.loop && !k.line);
+  const ov = (b, l, r) => Math.min(b.x1, r) - Math.max(b.x0, l) > Math.min(b.w, r - l) * .3;
+  const got = pool.filter((k) => { const b = sbox(k.p); return ov(b, x0 - 12, x1 + 12) && b.y1 <= y + 8 && b.y1 > y - 60; });
+  if (!got.length) return [];
+  let grew = true;
+  while (grew) {
+    grew = false; const u = box(got.map((k) => k.p));
+    pool.forEach((k) => { if (got.includes(k)) return; const b = sbox(k.p); if (b.y1 <= y + 8 && ov(b, u.x0 - 10, u.x1 + 10) && b.y1 > u.y0 - 28) { got.push(k); grew = true; } });
+  }
+  return got;
+}
+const hit = (a, b) => !(a.x1 < b.x0 || b.x1 < a.x0 || a.y1 < b.y0 || b.y1 < a.y0);
+const CARD = { x0: 330, y0: 104, x1: 950, y1: 290 };
+
+/**
+ * Does stroke `st` finish a double underline? Two flat strokes 4–34 px apart that overlap by
+ * at least 55%, with no other ink between them, and the written answer sitting on the upper one.
+ * @param {{id:string,p:number[][],loop?:boolean}[]} ink what is on the board now (not including st)
+ * @param {number[][]} st the stroke just drawn
+ * @returns {{ twin: Object, ans: Object[] } | null}
+ */
+export function findDouble(ink, st) {
+  if (!isFlat(st)) return null;
+  const nb = sbox(st), ny = (nb.y0 + nb.y1) / 2;
+  const twin = [...ink].reverse().find((k) => { if (k.loop || !isFlat(k.p)) return false; const b = sbox(k.p), y = (b.y0 + b.y1) / 2; const o = Math.min(b.x1, nb.x1) - Math.max(b.x0, nb.x0); return Math.abs(y - ny) > 4 && Math.abs(y - ny) < 34 && o > Math.min(b.w, nb.w) * .55; });
+  if (!twin) return null;
+  const tb = sbox(twin.p), top = Math.min((tb.y0 + tb.y1) / 2, ny);
+  const between = ink.some((k) => { if (k === twin || k.loop) return false; const b = sbox(k.p), c = (b.y0 + b.y1) / 2; return c > top + 2 && c < Math.max((tb.y0 + tb.y1) / 2, ny) - 2 && b.x1 > Math.min(tb.x0, nb.x0) && b.x0 < Math.max(tb.x1, nb.x1); });
+  const ans = between ? [] : above(ink.filter((k) => k !== twin), Math.min(tb.x0, nb.x0), Math.max(tb.x1, nb.x1), top);
+  return ans.length ? { twin, ans } : null;
+}
+/** The ink a loop `st` goes around (centres inside it), or []. */
+export function findInLoop(ink, st) {
+  if (!isLoop(st)) return [];
+  return ink.filter((k) => !k.loop && (() => { const b = sbox(k.p); return inPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, st); })());
+}
+/** Does the line `st` cross the card (skip)? */
+export function isSkip(st) {
+  if (!isStraight(st)) return false;
+  const mid = st[Math.floor(st.length / 2)], b = sbox(st);
+  return hit(b, CARD) && mid[1] > CARD.y0 - 20 && mid[1] < CARD.y1 + 20;
+}
+/** How the answer read from the ink compares with the item: right, or equal-but-not-simplest. */
+export function judge(txt, it) {
+  const ok = txt.replace(/^1√/, '√') === it.a;
+  const eq = !ok && near(val(txt), val(it.a));
+  return { ok, note: eq ? (/\/.*√/.test(txt) ? 'no √ under the line' : 'simplify further') : '' };
+}
+
+/* ---------- the screen ---------- */
+const H = (tag, css, ...kids) => {
+  const el = document.createElement(tag);
+  if (css) el.style.cssText = css;
+  for (const c of kids) if (c != null) el.append(c);
+  return el;
+};
+const SVGNS = 'http://www.w3.org/2000/svg';
+const FONT = 'Fredoka, system-ui, sans-serif';
+const svgHtml = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.firstElementChild; };
+const pathD = (p) => 'M' + p.map((q) => q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' L');
+const dayNum = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 864e5);
+const dayKey = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const readJson = (st, k, d) => { try { const v = JSON.parse(st.getItem(k)); return v == null ? d : v; } catch { return d; } };
+const writeJson = (st, k, v) => { try { st.setItem(k, JSON.stringify(v)); } catch { /* full or blocked */ } };
+
+const HINT_ICON = (inner, extra = '') => `<svg aria-hidden="true" width="34" height="24" viewBox="0 0 34 24" fill="none" stroke="#3D6BE0" stroke-width="2.4" stroke-linecap="round" ${extra}>${inner}</svg>`;
+const HINTS = [
+  [HINT_ICON('<path d="M6 16c4-10 8-10 10 0s6 8 12-6"></path>'), 'write anywhere'],
+  [HINT_ICON('<path d="M9 9h16" stroke-width="2"></path><path d="M4 16h26M4 21h26"></path>'), 'underline the answer twice (or circle it)'],
+  [HINT_ICON('<rect x="5" y="4" width="20" height="16" rx="3" stroke="#4A2E1E" stroke-width="2"></rect><path d="M1 20L31 5"></path>'), 'line through the card = skip'],
+  [HINT_ICON('<path d="M4 16l6-9 4 10 5-11 4 10 6-9"></path>'), 'scribble = erase'],
+];
+const BAR = 'position:absolute;top:16px;display:flex;align-items:center;gap:6px;height:52px;box-sizing:border-box;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;box-shadow:0 3px 0 #4A2E1E,0 12px 24px -14px rgba(74,46,30,.45),inset 0 2px 0 #fff;';
+
+/**
+ * @param {Object} deps
+ * @param {Storage} deps.storage          localStorage
+ * @param {Element} [deps.mount]          where the screen goes (document.body)
+ * @param {()=>void} [deps.openMenu]      the brand pill in the top bar: close the drills, open the Pause menu
+ * @returns {{ open: ()=>Promise<void>, close: ()=>void, isOpen: ()=>boolean }}
+ */
+export function createDrills(deps) {
+  const storage = deps.storage;
+  let S = null;            // null while closed
+  let ui = null;           // the elements
+  let readerReady = false;
+
+  const reduced = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  function newState() {
+    const day = readJson(storage, DAY_KEY, null);
+    const n = day && day.d === dayKey() ? day.n : 0;
+    return {
+      phase: 'ready', cur: null, skill: SKILL_NAMES[0], round: Math.min(n + 1, ROUNDS_PER_DAY), doneToday: n,
+      done: [], backs: [], t0: 0, now: 0, itemT0: 0, ink: [], tags: [], drawing: null, pending: false,
+      answers: readJson(storage, ANSWERS_KEY, 0) | 0, stats: readJson(storage, STATS_KEY, {}), timers: [], iv: 0, ck: 0,
+    };
+  }
+  const later = (fn, ms) => { const t = setTimeout(() => { if (S) fn(); }, ms); S.timers.push(t); };
+  function makeItem() {
+    const last = S.done.slice(-3).map((d) => d.q);
+    return nextItem(S.skill, S.stats, last);
+  }
+  function setupRound(round) {
+    S.round = round; S.skill = SKILL_NAMES[(round - 1 + dayNum()) % SKILL_NAMES.length];
+    S.phase = 'ready'; S.done = []; S.backs = []; S.ink = []; S.tags = []; S.pending = false; S.ck++;
+    S.cur = makeItem();
+  }
+  function start() {
+    const t = Date.now();
+    Object.assign(S, { phase: 'run', t0: t, now: t, itemT0: t, done: [], backs: [], tags: [], ck: S.ck + 1 });
+  }
+  function endRound() {
+    const t = S.t0 + ROUND_SECS * 1000;
+    if (S.cur) log('timeout', S.cur, S.skill, Math.max(0, t - S.itemT0), '');
+    if (S.cur) noteResult(S.stats, S.skill, S.cur.key, 'timeout', 0);
+    writeJson(storage, STATS_KEY, S.stats);
+    S.doneToday = Math.max(S.doneToday, S.round);
+    writeJson(storage, DAY_KEY, { d: dayKey(), n: S.doneToday });
+    Object.assign(S, { phase: 'end', now: t, ink: [], tags: [], pending: false });
+  }
+  function log(result, it, skill, ms, read) {
+    appendLog(storage, 'drill.answer', it.key, { set: `drill-${dayKey()}-r${S.round}`, result, data: { skill, ms: Math.round(ms), read } });
+  }
+  // result: 'correct' | 'skipped'
+  function finish(result, wrote) {
+    const it = S.cur, t = Date.now(), ok = result === 'correct';
+    const ms = t - S.itemT0;
+    const backs = S.backs.map((b) => ({ ...b, n: b.n - 1 }));
+    const again = S.done.some((d) => d.q === it.q && !d.ok);
+    if (!ok && !again) backs.push({ it, n: 3 });
+    S.done.push({ q: it.q, key: it.key, ok, ms, a: it.a, you: wrote });
+    log(result, it, S.skill, ms, wrote);
+    noteResult(S.stats, S.skill, it.key, result, ms);
+    writeJson(storage, STATS_KEY, S.stats);
+    const due = backs.find((b) => b.n <= 0);
+    S.backs = backs.filter((b) => b !== due);
+    S.cur = due ? due.it : makeItem();
+    S.itemT0 = t; S.ck++; S.pending = true;
+    showGhost(it, ok);
+    ui.inkG.style.opacity = '0';
+    renderAll(true);
+    later(() => { S.pending = false; S.ink = []; S.tags = []; ui.inkG.style.opacity = '1'; ui.ghost.replaceChildren(); renderInk(); renderTags(); }, 400);
+  }
+
+  /* ---------- strokes ---------- */
+  function stroke(st) {
+    if (S.pending) return;
+    if (S.phase === 'end') {
+      if (S.round >= ROUNDS_PER_DAY) return;
+      setupRound(S.round + 1); start(); renderAll(true); return;
+    }
+    if (S.phase === 'ready') start();
+    if (isScribble(st)) {
+      const b = sbox(st);
+      S.ink = S.ink.filter((k) => !hit(sbox(k.p), b));
+      S.tags = S.tags.filter((t) => S.ink.some((k) => k.id === t.loop));
+      renderInk(); renderTags(); return;
+    }
+    if (isSkip(st)) { finish('skipped', ''); return; }
+    const id = Math.random().toString(36).slice(2);
+    const dbl = findDouble(S.ink, st);
+    if (dbl) {
+      const ink = S.ink.map((k) => (k === dbl.twin ? { ...k, loop: true } : k));
+      answerFrom(dbl.ans, { id, p: st, loop: true }, ink, box(dbl.ans.map((k) => k.p)));
+      return;
+    }
+    const inside = findInLoop(S.ink, st);
+    if (inside.length) { answerFrom(inside, { id, p: st, loop: true }, S.ink, sbox(st)); return; }
+    S.ink = [...S.ink, { id, p: st }];
+    renderInk();
+  }
+  function answerFrom(strokes, mark, ink, b) {
+    const txt = readAnswer(strokes.map((k) => k.p));
+    const j = judge(txt, S.cur);
+    const tag = { loop: mark.id, x: Math.min(b.x1 + 18, 1040), y: Math.max(b.y0, 300), ok: j.ok, txt: txt || '?', note: j.note };
+    S.ink = [...ink, mark]; S.tags = [...S.tags.filter((t) => !t.ok), tag];
+    S.answers++; writeJson(storage, ANSWERS_KEY, S.answers);
+    renderInk(); renderTags(); renderHint();
+    if (j.ok) {
+      learnFromSeen();                          // the confirmed answer teaches the reader (and saves)
+      S.pending = true;                         // no second submit while the card flies off
+      later(() => { S.pending = false; finish('correct', txt); }, 380);
+    }
+  }
+
+  /* ---------- pointer input: its own, on its own root ---------- */
+  function local(e) { const r = ui.stage.getBoundingClientRect(); return [(e.clientX - r.left) * 1280 / r.width, (e.clientY - r.top) * 800 / r.height]; }
+  function onDown(e) {
+    e.stopPropagation();
+    if (!e.isPrimary || (e.button != null && e.button > 0)) return;
+    if (e.target.closest && e.target.closest('[data-ui]')) return;
+    try { ui.root.setPointerCapture(e.pointerId); } catch { /* fine */ }
+    S.drawing = [local(e)]; S.drawId = e.pointerId;
+    ui.live.setAttribute('d', '');
+  }
+  function onMove(e) {
+    if (!S.drawing || e.pointerId !== S.drawId) return;
+    e.stopPropagation();
+    const p = local(e), d = S.drawing, q = d[d.length - 1];
+    if (Math.hypot(p[0] - q[0], p[1] - q[1]) < 1.5) return;
+    d.push(p);
+    ui.live.setAttribute('d', pathD(d));
+  }
+  function onUp(e) {
+    if (!S.drawing || e.pointerId !== S.drawId) return;
+    e.stopPropagation();
+    const d = S.drawing; S.drawing = null; ui.live.setAttribute('d', '');
+    if (d.length > 2) stroke(d);
+  }
+
+  /* ---------- drawing the screen ---------- */
+  function build() {
+    const root = H('div', `position:fixed;inset:0;z-index:7000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;font-family:${FONT};color:#2A1D16;background-color:#F7EBDA;background-image:radial-gradient(ellipse at 22% 18%, rgba(255,251,244,.9) 0%, rgba(255,251,244,0) 55%), radial-gradient(#DFC5A8 1.3px, transparent 1.4px);background-size:100% 100%, 28px 28px`);
+    root.className = 'dr-root'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'Drills'); root.tabIndex = -1;
+    const stage = H('div', 'position:absolute;left:0;top:0;width:1280px;height:800px;transform-origin:0 0');
+    const pile = H('div', 'position:absolute;left:40px;top:560px;width:230px;height:160px;pointer-events:none');
+    const cardBox = H('div', '');
+    const ghost = H('div', '');
+    const hint = H('div', 'position:absolute;left:190px;width:900px;justify-content:center;gap:30px;white-space:nowrap;pointer-events:none;font:500 17px ' + FONT + ';color:#6E5A4C');
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('width', '1280'); svg.setAttribute('height', '800'); svg.setAttribute('viewBox', '0 0 1280 800'); svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'none'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
+    svg.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;overflow:visible';
+    const inkG = document.createElementNS(SVGNS, 'g'); inkG.style.transition = 'opacity .22s';
+    const live = document.createElementNS(SVGNS, 'path'); live.setAttribute('stroke', '#3D6BE0'); live.setAttribute('stroke-width', '3.4');
+    svg.append(inkG, live);
+    const tags = H('div', '');
+    const end = H('div', '');
+    const left = H('div', BAR + 'left:16px;padding:3px 12px 3px 6px'); left.dataset.ui = '1';
+    const right = H('div', BAR + 'right:16px;padding:3px 10px 3px 4px'); right.dataset.ui = '1';
+    stage.append(pile, cardBox, ghost, hint, svg, tags, end, left, right);
+    root.append(stage);
+    ui = { root, stage, pile, cardBox, ghost, hint, inkG, live, tags, end, left, right, card: null, pace: null, clock: null, clockWrap: null, rightTxt: null };
+    root.addEventListener('pointerdown', onDown);
+    root.addEventListener('pointermove', onMove);
+    root.addEventListener('pointerup', onUp);
+    root.addEventListener('pointercancel', onUp);
+    root.addEventListener('contextmenu', (e) => e.preventDefault());
+    // The sketch has brand, clock and round count in its bars; the brand pill leads to the Pause menu.
+    window.addEventListener('resize', fit);
+    window.addEventListener('keydown', onKey, true);
+  }
+  function fit() {
+    if (!ui) return;
+    const s = Math.min(window.innerWidth / 1280, window.innerHeight / 800);
+    ui.stage.style.transform = `translate(${(window.innerWidth - 1280 * s) / 2}px,${(window.innerHeight - 800 * s) / 2}px) scale(${s})`;
+  }
+  function onKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    e.stopPropagation();                         // the hidden board gets no shortcuts while the drills are open
+  }
+
+  function renderAll(card) {
+    if (!S || !ui) return;
+    if (card) renderCard();
+    renderTop(); renderPile(); renderHint(); renderInk(); renderTags(); renderEnd();
+  }
+  const cardCss = 'position:absolute;left:330px;top:104px;width:620px;box-sizing:border-box;padding:18px 22px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;';
+  function chip(text, size = 15) { const c = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:8px;background:#EBC27A;font:600 ${size}px ${FONT}`); c.textContent = text; return c; }
+  function renderCard() {
+    ui.cardBox.replaceChildren(); ui.card = null; ui.pace = null;
+    if (S.phase === 'end' || !S.cur) return;
+    const it = S.cur;
+    const card = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E,0 14px 26px -16px rgba(74,46,30,.5),inset 0 2px 0 #fff;transform:rotate(-.8deg)');
+    card.className = 'dr-card'; card.dataset.role = 'card';
+    const note = H('span', `font:500 15px ${FONT};color:#8A6A52`); note.textContent = S.done.some((d) => d.q === it.q && !d.ok) ? 'back again' : '';
+    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
+    const pace = H('div', 'height:100%;width:0;border-radius:4px;background:#EBC27A');
+    card.append(H('div', 'display:flex;align-items:center;gap:10px', chip(S.skill + ' · ' + (S.done.length + 1)), note), q, H('div', 'margin-top:16px;height:6px;border-radius:4px;background:#F1DFC8;overflow:hidden', pace));
+    ui.cardBox.append(card); ui.card = card; ui.pace = pace;
+    tickView();
+  }
+  function showGhost(it, ok) {
+    const g = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E;pointer-events:none;z-index:3');
+    g.className = ok ? 'dr-away' : 'dr-back';
+    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
+    g.append(chip(S.skill), q);
+    ui.ghost.replaceChildren(g);
+  }
+  function renderPile() {
+    ui.pile.replaceChildren();
+    if (!S.backs.length || S.phase !== 'run') { ui.pile.style.display = 'none'; return; }
+    ui.pile.style.display = 'block';
+    const lab = H('span', `position:absolute;left:0;top:-30px;padding:2px 10px;border:2px solid #4A2E1E;border-radius:9px;background:#EBC27A;font:600 15px ${FONT};white-space:nowrap;transform:rotate(-3deg)`);
+    lab.textContent = 'comes back: ' + S.backs.length;
+    ui.pile.append(lab);
+    S.backs.forEach((b, k) => {
+      const t = b.it.q.length > 60 ? b.it.q.slice(0, 58) + '…' : b.it.q;
+      const c = H('div', `position:absolute;left:${k * 14}px;top:${-k * 10}px;width:200px;box-sizing:border-box;padding:10px 12px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:12px;box-shadow:0 3px 0 #4A2E1E;transform:rotate(${[-5, 3, -2, 4][k % 4]}deg);font:500 14px ${FONT};line-height:1.3`);
+      c.className = 'dr-in'; c.textContent = t; ui.pile.append(c);
+    });
+  }
+  function renderHint() {
+    const on = S.answers < HINT_UNTIL && S.phase !== 'end';
+    ui.hint.style.display = on ? 'flex' : 'none';
+    if (!on) return;
+    const cardBottom = CARD.y1 + (S.cur && S.cur.q.length > 70 ? 36 : 0);
+    ui.hint.style.top = (cardBottom + 26) + 'px';
+    if (!ui.hint.firstChild) {
+      for (const [icon, text] of HINTS) { const s = H('span', 'display:flex;align-items:center;gap:8px'); s.append(svgHtml(icon), text); ui.hint.append(s); }
+    }
+  }
+  function renderInk() {
+    ui.inkG.replaceChildren();
+    for (const k of S.ink) {
+      const p = document.createElementNS(SVGNS, 'path');
+      p.setAttribute('d', pathD(k.p)); p.setAttribute('stroke', k.loop ? '#4A2E1E' : '#3D6BE0'); p.setAttribute('stroke-width', k.loop ? '2.6' : '3.4');
+      ui.inkG.append(p);
+    }
+  }
+  function renderTags() {
+    ui.tags.replaceChildren();
+    for (const t of S.tags) {
+      const w = H('div', `position:absolute;left:${t.x}px;top:${t.y}px;display:flex;flex-direction:column;gap:6px;pointer-events:none`);
+      w.className = 'dr-tag';
+      const b = H('b', `font:600 24px ${FONT};color:${t.ok ? '#3E7B2C' : '#2A1D16'}`); b.textContent = t.txt;
+      const pill = H('span', `align-self:flex-start;display:flex;align-items:center;gap:8px;padding:4px 12px;border:2px solid #4A2E1E;border-radius:12px;background:${t.ok ? '#E4F0D6' : '#FFF9F0'};box-shadow:0 2px 0 #4A2E1E;font:500 17px ${FONT};white-space:nowrap`);
+      pill.append((t.ok ? 'right' : 'reads as') + ' ', b);
+      w.append(pill);
+      if (t.note) { const n = H('span', `align-self:flex-start;padding:8px 12px 6px;background:#F3D38E;border:2px solid #4A2E1E;border-radius:6px 14px 14px 14px;box-shadow:0 3px 0 #4A2E1E;transform:rotate(3deg);font:700 28px Caveat, cursive;line-height:1;white-space:nowrap`); n.textContent = t.note; w.append(n); }
+      ui.tags.append(w);
+    }
+  }
+  const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  function renderTop() {
+    const right = S.done.filter((d) => d.ok).length;
+    ui.left.replaceChildren();
+    const brand = H('button', `all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:8px;height:42px;padding:0 10px 0 6px;font:600 17px ${FONT}`);
+    brand.type = 'button'; brand.title = 'Menu';
+    brand.append(svgHtml('<span style="width:30px;height:30px;border-radius:9px;border:2px solid #4A2E1E;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;transform:rotate(-6deg);box-shadow:0 2px 0 #4A2E1E"><span style="height:8px;background:#7A4B32"></span><span style="height:9px;background:#FFF4E0;border-top:2px solid #4A2E1E;border-bottom:2px solid #4A2E1E"></span><span style="flex:1;background:#E9B977"></span></span>'), 'tiramisu');
+    brand.addEventListener('click', () => { close(); if (deps.openMenu) deps.openMenu(); });
+    const where = H('span', `position:relative;padding:0 8px;font:500 16px ${FONT};white-space:nowrap`);
+    where.append('NUET · drill · ' + S.skill, svgHtml('<svg aria-hidden="true" width="100%" height="8" viewBox="0 0 110 8" preserveAspectRatio="none" style="position:absolute;left:8px;bottom:-6px;width:calc(100% - 16px)" fill="none" stroke="#EBC27A" stroke-width="3" stroke-linecap="round"><path d="M2 5 Q30 1 58 4 T108 3"></path></svg>'));
+    const slots = H('span', 'display:flex;align-items:center;gap:4px;margin-left:6px;max-width:420px;flex-wrap:wrap');
+    const sq = (bg, dashed) => { const s = H('span', `width:16px;height:16px;border:2px ${dashed ? 'dashed' : 'solid'} #4A2E1E;border-radius:5px;box-sizing:border-box;background:${bg}`); s.className = 'dr-slot'; return s; };
+    S.done.forEach((d) => slots.append(sq(d.ok ? '#A8C98E' : '#FBE3DC', false)));
+    if (S.phase === 'run') slots.append(sq('#FFF9F0', true));
+    ui.left.append(brand, H('span', 'width:2px;height:26px;background:#F1DFC8;border-radius:2px'), where, slots);
+
+    ui.right.replaceChildren();
+    const wrap = H('span', `height:40px;display:flex;align-items:center;gap:7px;padding:0 12px;border-radius:13px;font:600 18px ${FONT};font-variant-numeric:tabular-nums;white-space:nowrap`);
+    wrap.append(svgHtml('<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M12 9v4l2 2M10 2h4"></path></svg>'));
+    const clock = document.createElement('span'); wrap.append(clock);
+    const txt = H('span', `padding:0 4px;font:500 16px ${FONT};color:#4A3426;white-space:nowrap`);
+    txt.textContent = (S.phase === 'end' ? '' : right + ' right · ') + 'round ' + S.round + ' of ' + ROUNDS_PER_DAY;
+    ui.right.append(wrap, txt);
+    ui.clock = clock; ui.clockWrap = wrap;
+    tickView();
+  }
+  // the parts that move every tenth of a second: the clock and the pace bar
+  function tickView() {
+    if (!S || !ui || !ui.clock) return;
+    const run = S.phase === 'run';
+    const left = S.phase === 'ready' ? ROUND_SECS : Math.max(0, ROUND_SECS - (S.now - S.t0) / 1000);
+    ui.clock.textContent = S.phase === 'end' ? 'done' : mmss(Math.ceil(left));
+    ui.clockWrap.style.background = left < 10 && run ? '#FBE3DC' : '#F6E6D0';
+    if (ui.pace && S.cur) {
+      const el = run ? (S.now - S.itemT0) / 1000 : 0, target = SKILLS[S.skill].target;
+      ui.pace.style.width = Math.min(100, el / target * 100) + '%';
+      ui.pace.style.background = el > target ? '#D9A45A' : '#EBC27A';
+    }
+  }
+  function renderEnd() {
+    ui.end.replaceChildren();
+    if (S.phase !== 'end') return;
+    const okD = S.done.filter((d) => d.ok), missed = S.done.filter((d) => !d.ok);
+    const played = S.done.length > 0;
+    const med = okD.length ? okD.map((d) => d.ms).sort((a, b) => a - b)[Math.floor(okD.length / 2)] / 1000 : 0;
+    const src = [];
+    missed.forEach((d) => { if (src.length < 2 && !src.some((x) => x.d.q === d.q)) src.push({ d, tag: 'skipped', bg: '#FBE3DC' }); });
+    [...okD].sort((a, b) => b.ms - a.ms).forEach((d) => { if (src.length < 3 && !src.some((x) => x.d.q === d.q)) src.push({ d, tag: 'slowest · ' + (d.ms / 1000).toFixed(1) + ' s', bg: '#F7DFAE' }); });
+    const top = H('div', 'position:absolute;left:0;right:0;top:96px;display:flex;flex-direction:column;align-items:center;gap:12px;pointer-events:none');
+    const title = H('div', `font:600 48px ${FONT};letter-spacing:-0.01em`); title.className = 'dr-in';
+    title.textContent = played ? okD.length + ' right in ' + ROUND_SECS + ' s.' : 'Done for today.';
+    const pill = H('div', `padding:5px 16px;border:2px solid #4A2E1E;border-radius:12px;background:#FFF9F0;box-shadow:0 2px 0 #4A2E1E;font:500 17px ${FONT};color:#4A3426`); pill.className = 'dr-in';
+    pill.textContent = played ? S.skill + ' · ' + med.toFixed(1) + ' s a card (target ' + SKILLS[S.skill].target + ' s) · ' + missed.length + ' skipped' : ROUNDS_PER_DAY + ' of ' + ROUNDS_PER_DAY + ' rounds are done';
+    top.append(title, pill);
+    const row = H('div', 'position:absolute;left:0;right:0;top:250px;display:flex;justify-content:center;gap:26px;pointer-events:none');
+    src.forEach((c, k) => {
+      const w = H('div', `position:relative;width:320px;margin-top:${[14, 0, 14][k]}px;transform:rotate(${[-3, 0, 3][k]}deg);animation-delay:${k * .06}s`); w.className = 'dr-in';
+      const tag = H('span', `position:absolute;left:50%;top:-17px;transform:translateX(-50%) rotate(${[-3, 2, -2][k]}deg);z-index:2;padding:3px 12px;border:2px solid #4A2E1E;border-radius:10px;background:${c.bg};box-shadow:0 2px 0 #4A2E1E;font:600 15px ${FONT};white-space:nowrap`); tag.textContent = c.tag;
+      const q = H('div', `font:500 17px ${FONT};line-height:1.35`); q.textContent = c.d.q;
+      const a = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:9px;background:#E4F0D6;font:600 20px ${FONT}`); a.textContent = c.d.a;
+      const you = H('span', `font:500 15px ${FONT};color:#6E5A4C`); you.textContent = c.d.ok ? '' : 'skipped';
+      w.append(tag, H('div', 'box-sizing:border-box;padding:22px 16px 14px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:16px;box-shadow:0 3px 0 #4A2E1E,0 18px 26px -18px rgba(74,46,30,.55)', q, H('div', 'margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap', a, you)));
+      row.append(w);
+    });
+    const next = H('div', `position:absolute;left:0;right:0;top:520px;text-align:center;font:500 22px ${FONT};pointer-events:none`); next.className = 'dr-in';
+    next.textContent = S.round < ROUNDS_PER_DAY ? 'Draw anything on the board to start round ' + (S.round + 1) + ' of ' + ROUNDS_PER_DAY + '.' : 'That was round ' + ROUNDS_PER_DAY + ' of ' + ROUNDS_PER_DAY + '. Done for today.';
+    ui.end.append(top, row, next);
+  }
+
+  /* ---------- open / close ---------- */
+  async function open() {
+    if (S) return;
+    S = newState();                              // claim the screen first: a second click while the reader loads does nothing
+    if (!readerReady) { await initReader(storage); readerReady = true; }
+    if (!S) return;                              // closed while the reader loaded
+    build(); fit();
+    (deps.mount || document.body).append(ui.root);
+    if (S.doneToday >= ROUNDS_PER_DAY) { S.round = ROUNDS_PER_DAY; S.phase = 'end'; S.cur = null; }
+    else setupRound(S.doneToday + 1);
+    S.iv = setInterval(() => {
+      if (S.phase !== 'run' || S.pending) return;   // a right answer on its way out finishes first
+      S.now = Date.now();
+      if (S.now - S.t0 >= ROUND_SECS * 1000) { endRound(); renderAll(true); } else tickView();
+    }, 100);
+    renderAll(true);
+    ui.root.focus({ preventScroll: true });
+  }
+  function close() {
+    if (!S) return;
+    clearInterval(S.iv); S.timers.forEach(clearTimeout);
+    window.removeEventListener('resize', fit);
+    window.removeEventListener('keydown', onKey, true);
+    if (ui) ui.root.remove();
+    S = null; ui = null;
+  }
+  return { open, close, isOpen: () => !!S };
+}

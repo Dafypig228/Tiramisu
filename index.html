@@ -858,6 +858,21 @@
     @keyframes s1Right { 0%{translate:0 0} 35%{translate:0 -3px} 100%{translate:0 0} }
     @media (prefers-reduced-motion: reduce) { .s1-card *, .s1-card.s1-glide { animation:none !important; transition:none !important; } }
     /* ==================== END NUET S1 ==================== */
+    /* ==================== PEN DRILLS (src/features/drills/drills.js) ==================== */
+    @keyframes drDrop { 0%{transform:translate(30px,-26px) scale(1.05) rotate(2deg);opacity:0} 55%{opacity:1;transform:scale(.985,1.02) rotate(-1deg)} 100%{transform:rotate(-.8deg)} }
+    @keyframes drAway { 0%{transform:rotate(-.8deg);opacity:1} 100%{transform:translate(280px,-40px) rotate(8deg);opacity:0} }
+    @keyframes drBack { 0%{transform:rotate(-.8deg);opacity:1} 30%{transform:translate(0,6px) scale(1.02,.95) rotate(-.8deg)} 100%{transform:translate(-430px,190px) scale(.32) rotate(-8deg);opacity:.2} }
+    @keyframes drIn { 0%{transform:translateY(14px) scale(.96);opacity:0} 70%{transform:scale(1.015,.975)} 100%{transform:none;opacity:1} }
+    @keyframes drTag { 0%{transform:translateY(6px) scale(.9);opacity:0} 100%{transform:none;opacity:1} }
+    @keyframes drSlot { 0%{transform:scale(.4)} 70%{transform:scale(1.15,.9)} 100%{transform:none} }
+    .dr-card { animation:drDrop .34s cubic-bezier(.22,.8,.3,1) both; }
+    .dr-away { animation:drAway .38s cubic-bezier(.4,0,.6,1) forwards; transform:rotate(-.8deg); }
+    .dr-back { animation:drBack .38s cubic-bezier(.4,0,.6,1) forwards; transform:rotate(-.8deg); }
+    .dr-in { animation:drIn .3s cubic-bezier(.22,.8,.3,1) both; }
+    .dr-tag { animation:drTag .2s cubic-bezier(.22,.8,.3,1) both; }
+    .dr-slot { animation:drSlot .26s cubic-bezier(.22,.8,.3,1) both; }
+    @media (prefers-reduced-motion: reduce) { .dr-root *, .dr-root { animation:none !important; transition:none !important; } .dr-away, .dr-back { opacity:0; } }
+    /* ==================== END PEN DRILLS ==================== */
   </style>
 </head>
 <body>

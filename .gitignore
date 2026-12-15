@@ -10,6 +10,9 @@ _backup_*/
 _to_delete/
 Claude outputs/
 
+# His own handwriting samples for the pen drills: local only (the reader skips them when absent)
+data/local/
+
 # Benchmark data contains text from his test files: local only
 tools/bench/*.json
 

@@ -27,7 +27,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, dirname, relative, extname, resolve } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SKIP = [/^vendor[\\/]/, /^_backup_/, /^_to_delete[\\/]/, /^Claude outputs[\\/]/, /^node_modules[\\/]/, /^\.git[\\/]/];
+const SKIP = [/^vendor[\\/]/, /^_backup_/, /^_to_delete[\\/]/, /^Claude outputs[\\/]/, /^data[\\/]local[\\/]/, /^node_modules[\\/]/, /^\.git[\\/]/];
 
 const problems = [];
 const fail = (s) => problems.push(s);
@@ -84,6 +84,9 @@ for (const f of scripts) {
       continue;
     }
     const target = resolve(dirname(join(root, f)), spec);
+    // data/local/ is his own files, gitignored: the pen drills' reader imports its seed there
+    // inside try/catch, so the file being absent (GitHub Pages, CI) is normal, not a broken import.
+    if (relative(root, target).replace(/\\/g, '/').startsWith('data/local/')) continue;
     if (!existsSync(target) && !existsSync(`${target}.js`) && !existsSync(`${target}.mjs`)) {
       fail(`${f}: imports "${spec}", which does not exist`);
     }
@@ -541,6 +544,66 @@ for (const q of ctx.SAT_QUESTIONS || []) {
 }
 for (const [id, n] of ids) if (n > 1) fail(`duplicate question id "${id}" (${n} times)`);
 checked++;
+
+// ---- 5b. pen drills: the items, the gesture classifiers, the log writer ----
+{
+  const items = await import(pathToFileURL(join(root, 'src/features/drills/items.js')).href);
+  const dr = await import(pathToFileURL(join(root, 'src/features/drills/drills.js')).href);
+  const squarefree = (n) => { for (let d = 2; d * d <= n; d++) if (n % (d * d) === 0) return false; return true; };
+  const simplest = (a) => {
+    if (/^-?\d+(\.\d+)?$/.test(a)) return true;                // a plain number (percent answers may have a decimal)
+    let m = a.match(/^(\d*)√(\d+)$/);                              // a√b, b squarefree
+    if (m) return squarefree(+m[2]) && +m[2] > 1 && m[1] !== '1';
+    m = a.match(/^(\d+)\/(\d+)$/);                                // a/b in lowest terms, b > 1
+    return !!m && +m[2] > 1 && items.gcd(+m[1], +m[2]) === 1;
+  };
+  expect('val reads √, a√b, a/b and negatives',
+    items.near(items.val('6√2'), 6 * Math.SQRT2) && items.near(items.val('7/12'), 7 / 12)
+    && items.near(items.val('-4'), -4) && items.near(items.val('2√3'), items.val('√12')) && Number.isNaN(items.val('')));
+  expect('near accepts equal values and rejects different ones',
+    items.near(items.val('6√2'), items.val('√72')) && !items.near(items.val('6√2'), items.val('5√2')));
+  let bad = '';
+  for (const sk of items.SKILL_NAMES) {
+    for (let i = 0; i < 200 && !bad; i++) {
+      const it = items.SKILLS[sk].make();
+      if (!it.q || !it.key || typeof it.a !== 'string') bad = `${sk}: incomplete item ${JSON.stringify(it)}`;
+      else if (!items.near(items.val(it.a), items.val(it.a)) || !Number.isFinite(items.val(it.a))) bad = `${sk}: "${it.a}" does not read as a number (${it.q})`;
+      else if (!simplest(it.a)) bad = `${sk}: "${it.a}" is not in simplest form (${it.q})`;
+      else if (dr.judge(it.a, it).ok !== true) bad = `${sk}: the canonical answer "${it.a}" is not judged right`;
+    }
+  }
+  expect('every generated item has its answer in simplest form' + (bad ? ' (' + bad + ')' : ''), !bad);
+  expect('an equal but unsimplified answer is "simplify further", not right',
+    dr.judge('√72', { a: '6√2' }).ok === false && dr.judge('√72', { a: '6√2' }).note === 'simplify further'
+    && dr.judge('2/4', { a: '1/2' }).note === 'simplify further' && dr.judge('5√2', { a: '6√2' }).note === '');
+  expect('a leading 1 before the root is forgiven', dr.judge('1√2', { a: '√2' }).ok);
+  const line = (x0, x1, y) => Array.from({ length: 12 }, (_, i) => [x0 + (x1 - x0) * i / 11, y + (i % 2) * 0.5]);
+  const blob = { id: 'a', p: [[500, 400], [505, 392], [510, 400], [515, 390], [520, 402], [525, 395]] };
+  const one = line(480, 560, 420), two = line(482, 562, 430);
+  expect('a flat stroke is flat, a long diagonal is not', dr.isFlat(one) && !dr.isFlat([[0, 0], [60, 60], [120, 120]]));
+  expect('a double underline is accepted', !!dr.findDouble([blob, { id: 'u', p: one }], two));
+  expect('a single underline is not a double', dr.findDouble([blob], one) === null);
+  expect('two lines too far apart are not a double', dr.findDouble([blob, { id: 'u', p: one }], line(482, 562, 470)) === null);
+  expect('a line drawn through the answer between the two breaks it',
+    dr.findDouble([blob, { id: 'm', p: [[515, 424], [520, 426], [525, 428]] }, { id: 'u', p: one }], two) === null);
+  const circle = Array.from({ length: 40 }, (_, i) => [510 + 50 * Math.cos(i / 39 * 2 * Math.PI * 1.1), 395 + 40 * Math.sin(i / 39 * 2 * Math.PI * 1.1)]);
+  expect('a loop is accepted and holds the ink inside it', dr.isLoop(circle) && dr.findInLoop([blob], circle).length === 1);
+  expect('a single short stroke is not a loop', !dr.isLoop(line(480, 560, 420)));
+  expect('a long straight line across the card skips; the same line off the card does not',
+    dr.isSkip([[300, 200], [650, 200], [1000, 200]]) && !dr.isSkip([[300, 600], [650, 600], [1000, 600]]) && !dr.isSkip([[400, 200], [500, 200], [600, 200]]));
+  const zig = Array.from({ length: 30 }, (_, i) => [500 + (i % 2 ? 30 : 0), 300 + i]);
+  expect('a scribble erases, a plain stroke does not', dr.isScribble(zig) && !dr.isScribble(line(480, 560, 420)));
+  const st = {};
+  items.noteResult(st, 'Surds', '√72', 'skipped', 0); items.noteResult(st, 'Surds', '√72', 'timeout', 0);
+  expect('a missed item weighs more than a fresh one', items.weightOf(st, 'Surds', '√72') === 5 && items.weightOf(st, 'Surds', '√8') === 1);
+  const logmod = await import(pathToFileURL(join(root, 'src/you/log.js')).href);
+  const mem = { d: {}, getItem(k) { return this.d[k] ?? null; }, setItem(k, v) { this.d[k] = v; } };
+  const e1 = logmod.appendLog(mem, 'drill.answer', '√72', { result: 'correct', data: { skill: 'Surds', ms: 3100, read: '6√2' } });
+  const e2 = logmod.appendLog(mem, 'drill.answer', '√8', { result: 'skipped', data: { skill: 'Surds', ms: 7000, read: '' } });
+  expect('the log writer appends entries that pass the contract',
+    !!e1 && !!e2 && logmod.validate(JSON.parse(mem.d[logmod.LOG_KEY])).ok);
+  expect('the log writer refuses an entry the contract rejects', logmod.appendLog(mem, 'drill.answer', '√8', { result: 'maybe' }) === null);
+}
 
 // ---- 6. the card checks ----
 try {

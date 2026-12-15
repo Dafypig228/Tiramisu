@@ -17,6 +17,7 @@ import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
 import { createSolveMath } from './src/desk/solve-math.js';
+import { createDrills } from './src/features/drills/drills.js';
 import { createSetRun } from './src/desk/set-run.js';
 import { examIndexes, examLabel, examOf, examQuestions, inExam, readExam, topicShort, writeExam } from './src/world/exam.js';
 import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from './src/world/nuet.js';
@@ -4564,7 +4565,9 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   /* ==================== P2 PAUSE MENU ==================== */
   // The menu itself is src/desk/pause.js. Here it only gets handed what it needs
   // from this file; the words call code that already exists.
+  const drills = createDrills({ storage: localStorage, openMenu: () => pause.open() });
   const pause = createPause({
+    openDrills: () => drills.open(),
     questions: () => QUESTIONS,
     index: () => currentIndex,
     boardCanvas,
@@ -4599,6 +4602,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     // Escape belongs to whatever is open already. Menus and popups close here;
     // anything else that is open (the other handlers close them) just blocks P2.
     claimEsc: () => {
+      if (drills.isOpen()) return true;
       const menus = ['moreMenu', 'personMenu', 'timerPop', 'shapesMenu'].filter(id => { const m = document.getElementById(id); return m && m.classList.contains('show'); });
       if (menus.length) { closeMenus(); const sm = document.getElementById('shapesMenu'); if (sm) sm.classList.remove('show'); return true; }
       if (listeningKeybind || activeWin || selectedId || multiSel.length) return true;
