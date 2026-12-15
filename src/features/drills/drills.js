@@ -26,6 +26,8 @@ import { appendLog } from '../../you/log.js';
 
 export const ROUND_SECS = 60;
 export const ROUNDS_PER_DAY = 3;
+/** 'round 2 of 3', then 'round 4 · extra' past the day's three. */
+export const roundLabel = (r) => r <= ROUNDS_PER_DAY ? 'round ' + r + ' of ' + ROUNDS_PER_DAY : 'round ' + r + ' \u00b7 extra';
 export const HINT_UNTIL = 2;                  // the gesture row goes after this many submitted answers
 const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers';
 
@@ -132,7 +134,7 @@ export function createDrills(deps) {
     const day = readJson(storage, DAY_KEY, null);
     const n = day && day.d === dayKey() ? day.n : 0;
     return {
-      phase: 'ready', cur: null, skill: SKILL_NAMES[0], round: Math.min(n + 1, ROUNDS_PER_DAY), doneToday: n,
+      phase: 'ready', cur: null, skill: SKILL_NAMES[0], round: n + 1, doneToday: n,
       done: [], backs: [], t0: 0, now: 0, itemT0: 0, ink: [], tags: [], drawing: null, pending: false,
       answers: readJson(storage, ANSWERS_KEY, 0) | 0, stats: readJson(storage, STATS_KEY, {}), timers: [], iv: 0, ck: 0,
     };
@@ -188,7 +190,6 @@ export function createDrills(deps) {
   function stroke(st) {
     if (S.pending) return;
     if (S.phase === 'end') {
-      if (S.round >= ROUNDS_PER_DAY) return;
       setupRound(S.round + 1); start(); renderAll(true); return;
     }
     if (S.phase === 'ready') start();
@@ -384,7 +385,7 @@ export function createDrills(deps) {
     wrap.append(svgHtml('<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M12 9v4l2 2M10 2h4"></path></svg>'));
     const clock = document.createElement('span'); wrap.append(clock);
     const txt = H('span', `padding:0 4px;font:500 16px ${FONT};color:#4A3426;white-space:nowrap`);
-    txt.textContent = (S.phase === 'end' ? '' : right + ' right · ') + 'round ' + S.round + ' of ' + ROUNDS_PER_DAY;
+    txt.textContent = (S.phase === 'end' ? '' : right + ' right · ') + roundLabel(S.round);
     ui.right.append(wrap, txt);
     ui.clock = clock; ui.clockWrap = wrap;
     tickView();
@@ -428,7 +429,7 @@ export function createDrills(deps) {
       row.append(w);
     });
     const next = H('div', `position:absolute;left:0;right:0;top:520px;text-align:center;font:500 22px ${FONT};pointer-events:none`); next.className = 'dr-in';
-    next.textContent = S.round < ROUNDS_PER_DAY ? 'Draw anything on the board to start round ' + (S.round + 1) + ' of ' + ROUNDS_PER_DAY + '.' : 'That was round ' + ROUNDS_PER_DAY + ' of ' + ROUNDS_PER_DAY + '. Done for today.';
+    next.textContent = S.round < ROUNDS_PER_DAY ? 'Draw anything on the board to start round ' + (S.round + 1) + ' of ' + ROUNDS_PER_DAY + '.' : (S.round === ROUNDS_PER_DAY ? 'That was round ' + ROUNDS_PER_DAY + ' of ' + ROUNDS_PER_DAY + '. ' : '') + 'Draw anything to do another round.';
     ui.end.append(top, row, next);
   }
 
@@ -440,8 +441,7 @@ export function createDrills(deps) {
     if (!S) return;                              // closed while the reader loaded
     build(); fit();
     (deps.mount || document.body).append(ui.root);
-    if (S.doneToday >= ROUNDS_PER_DAY) { S.round = ROUNDS_PER_DAY; S.phase = 'end'; S.cur = null; }
-    else setupRound(S.doneToday + 1);
+    setupRound(S.doneToday + 1);         // 3 a day is the plan, not a lock: past it, rounds go on as extras
     S.iv = setInterval(() => {
       if (S.phase !== 'run' || S.pending) return;   // a right answer on its way out finishes first
       S.now = Date.now();
