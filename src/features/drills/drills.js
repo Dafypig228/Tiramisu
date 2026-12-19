@@ -31,7 +31,7 @@
 import { readAnswer, learnFromSeen, initReader, box } from './reader.js';
 import { SKILLS, SKILL_NAMES, val, near, nextItem, noteResult, roundPlan, noteLevel, shownLines, progressOf } from './items.js';
 import { appendLog } from '../../you/log.js';
-import { scribbleBox, mostlyInside } from '../../desk/ink.js';
+import { scribbleBox, mostlyInside, scratchHits } from '../../desk/ink.js';
 
 export const ROUND_SECS = 60;
 export const ROUNDS_PER_DAY = 3;
@@ -110,67 +110,9 @@ export function judge(txt, it) {
   return { ok, note: eq ? (/\/.*√/.test(txt) ? 'no √ under the line' : 'simplify further') : '' };
 }
 
-/**
- * Was the stroke a scratch-out, and over what box? The board's rule (desk/ink.js scribbleBox: 12+
- * points, a path 3.2x its size, five turns with legs of a quarter of the span) counts turns only
- * along the stroke's longer side. A quick scratch over a tall digit drifts downward and ends up
- * taller than wide, so here the same test also runs along the other side.
- */
-export function scratchBox(st) {
-  const P = st.map(([x, y]) => ({ x, y }));
-  const b = scribbleBox(P, 3.4, 1);
-  if (b || P.length < 10) return b;
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, L = 0;
-  P.forEach((p, i) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
-  const w = x1 - x0, h = y1 - y0, ext = Math.max(w, h);
-  if (ext < 10) return null;
-  for (const ax of ['x', 'y']) {
-    const span = ax === 'x' ? w : h, along = span < ext;
-    // turns along the long side: the path must be dense (3.2x the size), as on the board.
-    // Turns across it (a zigzag travelling along a long line): the path is long next to the zigzag's
-    // height, not its length, so it is counted in turns instead: 6 or more, each across most of the height.
-    if (span < (along ? 8 : 10) || (!along && L < 3.2 * ext)) continue;
-    let flips = 0, dir = 0, legStart = P[0][ax];
-    for (let i = 1; i < P.length; i++) {
-      const d = Math.sign(P[i][ax] - P[i - 1][ax]); if (!d) continue;
-      if (dir && d !== dir && Math.abs(P[i - 1][ax] - legStart) > span * 0.4) { flips++; legStart = P[i - 1][ax]; }
-      if (!dir || d !== dir) dir = d;
-    }
-    if (flips >= (along ? 6 : 5) && (!along || L > 1.2 * ext)) { const pad = 3.4 * 1.5; return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad }; }
-  }
-  return null;
-}
-
-/**
- * How many times the scratch `a` crosses the stroke `b`. A scratch over part of a long line (a
- * fraction bar, an underline) leaves most of the line outside its box, so "60% inside" misses it;
- * going back and forth over it crosses it again and again, which nothing else does.
- */
-export function crossings(a, b) {
-  const bb = box([b]), ab = box([a]);
-  if (ab.x1 < bb.x0 - 4 || bb.x1 < ab.x0 - 4 || ab.y1 < bb.y0 - 4 || bb.y1 < ab.y0 - 4) return 0;
-  const cr = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
-  let n = 0;
-  for (let i = 1; i < a.length; i++) {
-    const p1 = a[i - 1], p2 = a[i];
-    for (let j = 1; j < b.length; j++) {
-      const q1 = b[j - 1], q2 = b[j];
-      if (Math.max(p1[0], p2[0]) < Math.min(q1[0], q2[0]) || Math.max(q1[0], q2[0]) < Math.min(p1[0], p2[0])) continue;
-      if (Math.max(p1[1], p2[1]) < Math.min(q1[1], q2[1]) || Math.max(q1[1], q2[1]) < Math.min(p1[1], p2[1])) continue;
-      const d1 = cr(q1, q2, p1), d2 = cr(q1, q2, p2), d3 = cr(p1, p2, q1), d4 = cr(p1, p2, q2);
-      if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0))) n++;
-    }
-  }
-  return n;
-}
-
-/** Does the stroke run through the scratch's box (a long line scratched along its own direction)? Its part inside is at least half the box's long side. */
-export function runsThrough(p, b) {
-  const inb = ([x, y]) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
-  let len = 0;
-  for (let i = 1; i < p.length; i++) if (inb(p[i - 1]) && inb(p[i])) len += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
-  return len >= 0.5 * Math.max(b.x1 - b.x0, b.y1 - b.y0);
-}
+const pts = (st) => st.map(([x, y]) => ({ x, y }));
+/** Was the stroke a scratch-out, and over what box? The board's rule (desk/ink.js), so the pen erases the same everywhere. */
+export function scratchBox(st) { return scribbleBox(pts(st), 3.4, 1); }
 
 /* ---------- the screen ---------- */
 const H = (tag, css, ...kids) => {
@@ -304,11 +246,10 @@ export function createDrills(deps) {
       setupRound(S.round + 1); start(); renderAll(true); return;
     }
     if (S.phase === 'ready') start();
-    // scribble erase: the board's own rule (desk/ink.js scribbleBox, 60% of a stroke under the scratch),
-    // so the pen erases here exactly as it does on the board
+    // scribble erase: the board's own rules (desk/ink.js: what counts as a scratch, and what it hits)
     const sb = scratchBox(st);
     if (sb) {
-      const gone = S.ink.filter((k) => !k.loop && (mostlyInside(k.p.map(([x, y]) => ({ x, y })), sb) || crossings(st, k.p) >= 2 || runsThrough(k.p, sb)));
+      const sp = pts(st), gone = S.ink.filter((k) => !k.loop && (mostlyInside(pts(k.p), sb) || scratchHits(sp, pts(k.p), sb)));
       if (gone.length) {
         snap();
         // rubbing out means rewriting: the submit marks and their tags go too

@@ -12,7 +12,7 @@ import {
 import { drawGrid, drawGridPoint, gridAt, snapToGrid } from './src/desk/grid.js';
 import { trySnap } from './src/desk/snap.js';
 import { drawMark, drawPoly, drawStamp } from './src/desk/strokes.js';
-import { paintStroke, scribbleBox } from './src/desk/ink.js';
+import { paintStroke, scribbleBox, scratchHits } from './src/desk/ink.js';
 import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
@@ -4270,7 +4270,8 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     const inBox = (p) => p.x >= bx0 && p.x <= bx1 && p.y >= by0 && p.y <= by1;
     return objects.filter(o => {
       if (o === s || o.id === s.id || ['pin', 'grid', 'image'].includes(o.type)) return false;
-      if (o.type === 'stroke') { const pts = o.points || []; return pts.length && pts.filter(inBox).length / pts.length >= 0.6; }
+      // most of it under the scratch, or a long line the scratch crossed or ran along (desk/ink.js scratchHits)
+      if (o.type === 'stroke') { const pts = o.points || []; return pts.length && (pts.filter(inBox).length / pts.length >= 0.6 || scratchHits(s.points, pts, sb)); }
       let b; try { b = getBounds(o); } catch { return false; }
       return b && inBox({ x: b.x + b.w / 2, y: b.y + b.h / 2 }) && b.w <= (bx1 - bx0) * 1.3 && b.h <= (by1 - by0) * 1.3;
     });
