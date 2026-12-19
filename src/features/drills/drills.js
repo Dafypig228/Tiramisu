@@ -12,16 +12,24 @@
  * main board's objects, strokes or undo, and nothing runs on the main board's stroke path.
  * Drills do not go into FSRS. Every answer goes to the log (`drill.answer`).
  *
+ * Learning before speed (items.js has the levels): each skill is split into small levels, and a
+ * level opens only when the one before it is fast. A new level starts with learning rounds:
+ * no clock, LEARN_CARDS cards, and the card shows the worked solution, one line less after
+ * every right answer (backward fading) until the bare question is left; five bare cards right
+ * in a row and the level's clock starts. A skip shows the whole worked solution for a moment.
+ * The "how" chip opens the level's method and two worked examples, only when he asks, never in
+ * a timed round.
+ *
  * Storage (all localStorage, injected): tira.drillDay {d, n} rounds done today,
  * tira.drillStats per-item misses/slow answers (weights the next items), tira.drillAnswers
  * how many answers he has submitted in total (the gesture hint goes after 2),
- * tira.hand (reader.js), tira.log (you/log.js).
+ * tira.drillLevels per-skill level progress (items.js), tira.hand (reader.js), tira.log (you/log.js).
  *
  * No DOM at import time: tools/check.mjs imports this file in Node and tests the gesture
  * classifiers below.
  */
 import { readAnswer, learnFromSeen, initReader, box } from './reader.js';
-import { SKILLS, SKILL_NAMES, val, near, nextItem, noteResult } from './items.js';
+import { SKILLS, SKILL_NAMES, val, near, nextItem, noteResult, roundPlan, noteLevel, shownLines, progressOf } from './items.js';
 import { appendLog } from '../../you/log.js';
 
 export const ROUND_SECS = 60;
@@ -29,7 +37,11 @@ export const ROUNDS_PER_DAY = 3;
 /** 'round 2 of 3', then 'round 4 · extra' past the day's three. */
 export const roundLabel = (r) => r <= ROUNDS_PER_DAY ? 'round ' + r + ' of ' + ROUNDS_PER_DAY : 'round ' + r + ' \u00b7 extra';
 export const HINT_UNTIL = 2;                  // the gesture row goes after this many submitted answers
-const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers';
+const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers', LEVELS_KEY = 'tira.drillLevels';
+/** A learning round (a new level, no clock) is this many cards, or ends early when the level's clock starts. */
+export const LEARN_CARDS = 8;
+/** How long a skipped card shows its worked solution before the next card comes. */
+const SOLUTION_MS = 2600;
 
 /* ---------- pen gestures (ported unchanged from the prototype) ---------- */
 const sbox = (s) => box([s]);
@@ -78,10 +90,10 @@ export function findInLoop(ink, st) {
   return ink.filter((k) => !k.loop && (() => { const b = sbox(k.p); return inPoly((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, st); })());
 }
 /** Does the line `st` cross the card (skip)? */
-export function isSkip(st) {
+export function isSkip(st, card = CARD) {
   if (!isStraight(st)) return false;
   const mid = st[Math.floor(st.length / 2)], b = sbox(st);
-  return hit(b, CARD) && mid[1] > CARD.y0 - 20 && mid[1] < CARD.y1 + 20;
+  return hit(b, card) && mid[1] > card.y0 - 20 && mid[1] < card.y1 + 20;
 }
 /** How the answer read from the ink compares with the item: right, or equal-but-not-simplest. */
 export function judge(txt, it) {
@@ -137,33 +149,35 @@ export function createDrills(deps) {
       phase: 'ready', cur: null, skill: SKILL_NAMES[0], round: n + 1, doneToday: n,
       done: [], backs: [], t0: 0, now: 0, itemT0: 0, ink: [], tags: [], drawing: null, pending: false,
       answers: readJson(storage, ANSWERS_KEY, 0) | 0, stats: readJson(storage, STATS_KEY, {}), timers: [], iv: 0, ck: 0,
+      prog: readJson(storage, LEVELS_KEY, {}), mode: 'timed', levels: null, events: [], shown: 0, how: false,
     };
   }
   const later = (fn, ms) => { const t = setTimeout(() => { if (S) fn(); }, ms); S.timers.push(t); };
   function makeItem() {
     const last = S.done.slice(-3).map((d) => d.q);
-    return nextItem(S.skill, S.stats, last);
+    return nextItem(S.skill, S.stats, last, Math.random, S.levels);
   }
   function setupRound(round) {
     S.round = round; S.skill = SKILL_NAMES[(round - 1 + dayNum()) % SKILL_NAMES.length];
+    const plan = roundPlan(S.prog, S.skill); S.mode = plan.mode; S.levels = plan.levels; S.events = [];
     S.phase = 'ready'; S.done = []; S.backs = []; S.ink = []; S.tags = []; S.pending = false; S.ck++;
     S.cur = makeItem();
   }
   function start() {
     const t = Date.now();
-    Object.assign(S, { phase: 'run', t0: t, now: t, itemT0: t, done: [], backs: [], tags: [], ck: S.ck + 1 });
+    Object.assign(S, { phase: 'run', t0: t, now: t, itemT0: t, done: [], backs: [], tags: [], events: [], ck: S.ck + 1 });
   }
   function endRound() {
-    const t = S.t0 + ROUND_SECS * 1000;
-    if (S.cur) log('timeout', S.cur, S.skill, Math.max(0, t - S.itemT0), '');
-    if (S.cur) noteResult(S.stats, S.skill, S.cur.key, 'timeout', 0);
+    const timed = S.mode === 'timed', t = timed ? S.t0 + ROUND_SECS * 1000 : Date.now();
+    if (S.cur && timed) log('timeout', S.cur, S.skill, Math.max(0, t - S.itemT0), '');
+    if (S.cur && timed) { noteResult(S.stats, S.skill, S.cur.key, 'timeout', 0); noteLevel(S.prog, S.skill, S.cur.lvl, 'timeout', 0, false); writeJson(storage, LEVELS_KEY, S.prog); }
     writeJson(storage, STATS_KEY, S.stats);
     S.doneToday = Math.max(S.doneToday, S.round);
     writeJson(storage, DAY_KEY, { d: dayKey(), n: S.doneToday });
     Object.assign(S, { phase: 'end', now: t, ink: [], tags: [], pending: false });
   }
   function log(result, it, skill, ms, read) {
-    appendLog(storage, 'drill.answer', it.key, { set: `drill-${dayKey()}-r${S.round}`, result, data: { skill, ms: Math.round(ms), read } });
+    appendLog(storage, 'drill.answer', it.key, { set: `drill-${dayKey()}-r${S.round}`, result, data: { skill, ms: Math.round(ms), read, lvl: it.lvl, mode: S.mode, help: S.shown } });
   }
   // result: 'correct' | 'skipped'
   function finish(result, wrote) {
@@ -172,18 +186,36 @@ export function createDrills(deps) {
     const backs = S.backs.map((b) => ({ ...b, n: b.n - 1 }));
     const again = S.done.some((d) => d.q === it.q && !d.ok);
     if (!ok && !again) backs.push({ it, n: 3 });
-    S.done.push({ q: it.q, key: it.key, ok, ms, a: it.a, you: wrote });
+    S.done.push({ q: it.q, key: it.key, ok, ms, a: it.a, w: it.w, you: wrote });
     log(result, it, S.skill, ms, wrote);
     noteResult(S.stats, S.skill, it.key, result, ms);
     writeJson(storage, STATS_KEY, S.stats);
+    const ev = noteLevel(S.prog, S.skill, it.lvl, result, ms, S.shown > 0);
+    if (ev) S.events.push({ ev, lvl: ev === 'open' ? it.lvl + 1 : it.lvl });
+    writeJson(storage, LEVELS_KEY, S.prog);
     const due = backs.find((b) => b.n <= 0);
     S.backs = backs.filter((b) => b !== due);
-    S.cur = due ? due.it : makeItem();
-    S.itemT0 = t; S.ck++; S.pending = true;
-    showGhost(it, ok);
-    ui.inkG.style.opacity = '0';
-    renderAll(true);
-    later(() => { S.pending = false; S.ink = []; S.tags = []; ui.inkG.style.opacity = '1'; ui.ghost.replaceChildren(); renderInk(); renderTags(); }, 400);
+    S.pending = true;
+    const next = () => {
+      S.ink = []; S.tags = []; ui.inkG.style.opacity = '1'; ui.ghost.replaceChildren();
+      if (S.mode === 'learn' && (S.done.length >= LEARN_CARDS || S.events.some((e) => e.ev === 'timed'))) { S.pending = false; endRound(); renderAll(true); return; }
+      S.cur = due ? due.it : makeItem();
+      S.itemT0 = Date.now(); S.now = S.itemT0; S.ck++;
+      S.pending = false;
+      renderAll(true);
+    };
+    if (ok) {
+      showGhost(it, true);
+      ui.inkG.style.opacity = '0';
+      S.cur = null; renderAll(true);
+      later(next, 380);
+    } else {
+      // a skip shows the whole worked solution first (the clock waits), then the card goes to the pile
+      const paused = Date.now();
+      showSolution(it);
+      ui.inkG.style.opacity = '0'; ui.cardBox.replaceChildren(); ui.card = null; ui.pace = null; S.tags = []; renderTags();
+      later(() => { if (S.mode === 'timed') S.t0 += Date.now() - paused; showGhost(it, false); later(next, 380); }, SOLUTION_MS);
+    }
   }
 
   /* ---------- strokes ---------- */
@@ -199,7 +231,7 @@ export function createDrills(deps) {
       S.tags = S.tags.filter((t) => S.ink.some((k) => k.id === t.loop));
       renderInk(); renderTags(); return;
     }
-    if (isSkip(st)) { finish('skipped', ''); return; }
+    if (isSkip(st, cardRect())) { finish('skipped', ''); return; }
     const id = Math.random().toString(36).slice(2);
     const dbl = findDouble(S.ink, st);
     if (dbl) {
@@ -212,17 +244,18 @@ export function createDrills(deps) {
     S.ink = [...S.ink, { id, p: st }];
     renderInk();
   }
+  function cardRect() { return ui.card ? { x0: CARD.x0, y0: CARD.y0, x1: CARD.x1, y1: CARD.y0 + ui.card.offsetHeight } : CARD; }
   function answerFrom(strokes, mark, ink, b) {
     const txt = readAnswer(strokes.map((k) => k.p));
     const j = judge(txt, S.cur);
-    const tag = { loop: mark.id, x: Math.min(b.x1 + 18, 1040), y: Math.max(b.y0, 300), ok: j.ok, txt: txt || '?', note: j.note };
+    const tag = { loop: mark.id, x: Math.min(b.x1 + 18, 1040), y: Math.max(b.y0, cardRect().y1 + 10), ok: j.ok, txt: txt || '?', note: j.note };
     S.ink = [...ink, mark]; S.tags = [...S.tags.filter((t) => !t.ok), tag];
     S.answers++; writeJson(storage, ANSWERS_KEY, S.answers);
     renderInk(); renderTags(); renderHint();
     if (j.ok) {
       learnFromSeen();                          // the confirmed answer teaches the reader (and saves)
       S.pending = true;                         // no second submit while the card flies off
-      later(() => { S.pending = false; finish('correct', txt); }, 380);
+      later(() => { finish('correct', txt); }, 380);
     }
   }
 
@@ -300,24 +333,81 @@ export function createDrills(deps) {
   }
   const cardCss = 'position:absolute;left:330px;top:104px;width:620px;box-sizing:border-box;padding:18px 22px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;';
   function chip(text, size = 15) { const c = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:8px;background:#EBC27A;font:600 ${size}px ${FONT}`); c.textContent = text; return c; }
+  const levelName = (lvl) => S.skill + ' ' + (lvl + 1) + ' \u00b7 ' + SKILLS[S.skill].levels[lvl].name;
+  // worked lines under a question: `n` of them shown, then a dashed blank where his part starts
+  function workLines(it, n, open) {
+    const box = H('div', `margin-top:12px;padding:10px 14px;border:2px dashed #D8BE9C;border-radius:12px;background:#FFFDF8;display:flex;flex-direction:column;gap:4px;font:500 21px ${FONT};color:#4A3426`);
+    it.w.slice(0, n).forEach((l) => { const d = H('div', ''); d.textContent = l; box.append(d); });
+    if (open) { const d = H('div', 'height:22px;margin-top:2px;border-bottom:2px dashed #D9A45A;width:46%'); box.append(d); }
+    return box;
+  }
   function renderCard() {
-    ui.cardBox.replaceChildren(); ui.card = null; ui.pace = null;
+    ui.cardBox.replaceChildren(); ui.card = null; ui.pace = null; S.shown = 0;
     if (S.phase === 'end' || !S.cur) return;
     const it = S.cur;
     const card = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E,0 14px 26px -16px rgba(74,46,30,.5),inset 0 2px 0 #fff;transform:rotate(-.8deg)');
     card.className = 'dr-card'; card.dataset.role = 'card';
     const note = H('span', `font:500 15px ${FONT};color:#8A6A52`); note.textContent = S.done.some((d) => d.q === it.q && !d.ok) ? 'back again' : '';
     const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
-    const pace = H('div', 'height:100%;width:0;border-radius:4px;background:#EBC27A');
-    card.append(H('div', 'display:flex;align-items:center;gap:10px', chip(S.skill + ' · ' + (S.done.length + 1)), note), q, H('div', 'margin-top:16px;height:6px;border-radius:4px;background:#F1DFC8;overflow:hidden', pace));
-    ui.cardBox.append(card); ui.card = card; ui.pace = pace;
+    const head = H('div', 'display:flex;align-items:center;gap:10px', chip(levelName(it.lvl) + ' \u00b7 ' + (S.done.length + 1)), note);
+    if (S.mode === 'learn') head.append(H('span', 'flex:1'), howChip());
+    card.append(head, q);
+    if (S.mode === 'learn') {
+      S.shown = shownLines(S.prog, S.skill, it);
+      if (S.shown > 0) card.append(workLines(it, S.shown, S.shown < it.w.length));
+      ui.pace = null;
+    } else {
+      const pace = H('div', 'height:100%;width:0;border-radius:4px;background:#EBC27A');
+      card.append(H('div', 'margin-top:16px;height:6px;border-radius:4px;background:#F1DFC8;overflow:hidden', pace));
+      ui.pace = pace;
+    }
+    ui.cardBox.append(card); ui.card = card;
     tickView();
+  }
+  // a skipped card, answered: the question, every worked line and the answer
+  function showSolution(it) {
+    const c = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E,0 14px 26px -16px rgba(74,46,30,.5),inset 0 2px 0 #fff;transform:rotate(-.8deg);pointer-events:none;z-index:3');
+    c.className = 'dr-in';
+    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
+    const a = H('span', `padding:2px 12px;border:2px solid #4A2E1E;border-radius:9px;background:#E4F0D6;font:600 24px ${FONT}`); a.textContent = it.a;
+    const lab = H('span', `font:500 16px ${FONT};color:#6E5A4C`); lab.textContent = 'how it goes';
+    c.append(H('div', 'display:flex;align-items:center;gap:10px', chip(levelName(it.lvl)), lab), q, workLines(it, it.w.length, false), H('div', 'margin-top:12px;display:flex;align-items:center;gap:10px', a));
+    ui.ghost.replaceChildren(c);
+  }
+  // the "how?" chip sits where the pen already is (on the card, or under the end screen's title), never
+  // in a far corner: with a pen, the trip to the screen's edge is the slow part
+  function howChip() {
+    const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;pointer-events:auto;height:34px;display:inline-flex;align-items:center;padding:0 14px;border:2px solid #4A2E1E;border-radius:10px;background:#F6E6D0;box-shadow:0 2px 0 #4A2E1E;font:600 17px ${FONT};white-space:nowrap;transform:rotate(-2deg)`);
+    b.type = 'button'; b.textContent = 'how?'; b.dataset.ui = '1';
+    b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); openHow(); });
+    return b;
+  }
+  // the level's method and two fresh worked examples; opened from the "how" chip, closed by any tap
+  function openHow() {
+    if (!S || !ui || (S.phase === 'run' && S.mode === 'timed')) return;
+    const lvl = S.cur ? S.cur.lvl : S.levels[S.levels.length - 1], L = SKILLS[S.skill].levels[lvl];
+    const veil = H('div', 'position:absolute;inset:0;z-index:20;background:rgba(74,46,30,.18);display:flex;align-items:flex-start;justify-content:center;padding-top:90px;box-sizing:border-box');
+    veil.dataset.ui = '1';
+    const sheet = H('div', 'width:760px;max-height:640px;overflow:auto;box-sizing:border-box;padding:22px 26px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:20px;box-shadow:0 3px 0 #4A2E1E,0 22px 40px -18px rgba(74,46,30,.6),inset 0 2px 0 #fff;transform:rotate(-.4deg)');
+    sheet.className = 'dr-in';
+    const how = H('div', `margin-top:14px;font:500 21px ${FONT};line-height:1.45`); how.textContent = L.how;
+    sheet.append(chip(levelName(lvl), 16), how);
+    for (let k = 0; k < 2; k++) {
+      const it = { ...L.make(), lvl };
+      const q = H('div', `margin-top:18px;font:600 19px ${FONT};line-height:1.35`); q.textContent = 'Example ' + (k + 1) + ': ' + it.q;
+      sheet.append(q, workLines(it, it.w.length, false));
+    }
+    const foot = H('div', `margin-top:16px;font:500 16px ${FONT};color:#8A6A52`); foot.textContent = 'Tap anywhere to close.';
+    sheet.append(foot);
+    veil.append(sheet);
+    veil.addEventListener('pointerdown', (e) => { e.stopPropagation(); veil.remove(); S && (S.how = false); });
+    S.how = true; ui.stage.append(veil);
   }
   function showGhost(it, ok) {
     const g = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E;pointer-events:none;z-index:3');
     g.className = ok ? 'dr-away' : 'dr-back';
     const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
-    g.append(chip(S.skill), q);
+    g.append(chip(levelName(it.lvl)), q);
     ui.ghost.replaceChildren(g);
   }
   function renderPile() {
@@ -337,7 +427,7 @@ export function createDrills(deps) {
     const on = S.answers < HINT_UNTIL && S.phase !== 'end';
     ui.hint.style.display = on ? 'flex' : 'none';
     if (!on) return;
-    const cardBottom = CARD.y1 + (S.cur && S.cur.q.length > 70 ? 36 : 0);
+    const cardBottom = cardRect().y1;
     ui.hint.style.top = (cardBottom + 26) + 'px';
     if (!ui.hint.firstChild) {
       for (const [icon, text] of HINTS) { const s = H('span', 'display:flex;align-items:center;gap:8px'); s.append(svgHtml(icon), text); ui.hint.append(s); }
@@ -385,7 +475,7 @@ export function createDrills(deps) {
     wrap.append(svgHtml('<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 13a8 8 0 1 1-16 0a8 8 0 1 1 16 0M12 9v4l2 2M10 2h4"></path></svg>'));
     const clock = document.createElement('span'); wrap.append(clock);
     const txt = H('span', `padding:0 4px;font:500 16px ${FONT};color:#4A3426;white-space:nowrap`);
-    txt.textContent = (S.phase === 'end' ? '' : right + ' right · ') + roundLabel(S.round);
+    txt.textContent = (S.phase === 'end' ? '' : right + ' right · ') + (S.mode === 'learn' ? 'learning · ' : '') + roundLabel(S.round);
     ui.right.append(wrap, txt);
     ui.clock = clock; ui.clockWrap = wrap;
     tickView();
@@ -395,8 +485,8 @@ export function createDrills(deps) {
     if (!S || !ui || !ui.clock) return;
     const run = S.phase === 'run';
     const left = S.phase === 'ready' ? ROUND_SECS : Math.max(0, ROUND_SECS - (S.now - S.t0) / 1000);
-    ui.clock.textContent = S.phase === 'end' ? 'done' : mmss(Math.ceil(left));
-    ui.clockWrap.style.background = left < 10 && run ? '#FBE3DC' : '#F6E6D0';
+    ui.clock.textContent = S.phase === 'end' ? 'done' : S.mode === 'learn' ? 'no clock' : mmss(Math.ceil(left));
+    ui.clockWrap.style.background = left < 10 && run && S.mode === 'timed' ? '#FBE3DC' : '#F6E6D0';
     if (ui.pace && S.cur) {
       const el = run ? (S.now - S.itemT0) / 1000 : 0, target = SKILLS[S.skill].target;
       ui.pace.style.width = Math.min(100, el / target * 100) + '%';
@@ -414,17 +504,22 @@ export function createDrills(deps) {
     [...okD].sort((a, b) => b.ms - a.ms).forEach((d) => { if (src.length < 3 && !src.some((x) => x.d.q === d.q)) src.push({ d, tag: 'slowest · ' + (d.ms / 1000).toFixed(1) + ' s', bg: '#F7DFAE' }); });
     const top = H('div', 'position:absolute;left:0;right:0;top:96px;display:flex;flex-direction:column;align-items:center;gap:12px;pointer-events:none');
     const title = H('div', `font:600 48px ${FONT};letter-spacing:-0.01em`); title.className = 'dr-in';
-    title.textContent = played ? okD.length + ' right in ' + ROUND_SECS + ' s.' : 'Done for today.';
+    const learn = S.mode === 'learn', lvl0 = S.levels ? S.levels[S.levels.length - 1] : 0;
+    title.textContent = learn ? okD.length + ' of ' + S.done.length + ' right.' : okD.length + ' right in ' + ROUND_SECS + ' s.';
     const pill = H('div', `padding:5px 16px;border:2px solid #4A2E1E;border-radius:12px;background:#FFF9F0;box-shadow:0 2px 0 #4A2E1E;font:500 17px ${FONT};color:#4A3426`); pill.className = 'dr-in';
-    pill.textContent = played ? S.skill + ' · ' + med.toFixed(1) + ' s a card (target ' + SKILLS[S.skill].target + ' s) · ' + missed.length + ' skipped' : ROUNDS_PER_DAY + ' of ' + ROUNDS_PER_DAY + ' rounds are done';
-    top.append(title, pill);
-    const row = H('div', 'position:absolute;left:0;right:0;top:250px;display:flex;justify-content:center;gap:26px;pointer-events:none');
+    pill.textContent = learn ? levelName(lvl0) + ' \u00b7 learning, no clock \u00b7 ' + missed.length + ' skipped' : S.skill + ' · ' + (played ? med.toFixed(1) : '0') + ' s a card (target ' + SKILLS[S.skill].target + ' s) · ' + missed.length + ' skipped';
+    const evs = S.events.map((e) => e.ev === 'timed' ? levelName(e.lvl) + ': five right without help. From its next round, it has a clock.' : levelName(e.lvl) + ' is open. It starts with a learning round.');
+    if (learn && !S.events.length) { const p = progressOf(S.prog, S.skill).L[lvl0]; evs.push(p.streak + ' of 5 bare cards right in a row. Five, and the clock starts.'); }
+    evs.forEach((t) => { const e = H('div', `font:500 18px ${FONT};color:#4A3426`); e.className = 'dr-in'; e.textContent = t; top.append(e); });
+    top.prepend(title, pill);
+    top.append(H('div', 'margin-top:4px', howChip()));
+    const row = H('div', 'position:absolute;left:0;right:0;top:' + (250 + (S.events.length || learn ? 34 : 0)) + 'px;display:flex;justify-content:center;gap:26px;pointer-events:none');
     src.forEach((c, k) => {
       const w = H('div', `position:relative;width:320px;margin-top:${[14, 0, 14][k]}px;transform:rotate(${[-3, 0, 3][k]}deg);animation-delay:${k * .06}s`); w.className = 'dr-in';
       const tag = H('span', `position:absolute;left:50%;top:-17px;transform:translateX(-50%) rotate(${[-3, 2, -2][k]}deg);z-index:2;padding:3px 12px;border:2px solid #4A2E1E;border-radius:10px;background:${c.bg};box-shadow:0 2px 0 #4A2E1E;font:600 15px ${FONT};white-space:nowrap`); tag.textContent = c.tag;
       const q = H('div', `font:500 17px ${FONT};line-height:1.35`); q.textContent = c.d.q;
       const a = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:9px;background:#E4F0D6;font:600 20px ${FONT}`); a.textContent = c.d.a;
-      const you = H('span', `font:500 15px ${FONT};color:#6E5A4C`); you.textContent = c.d.ok ? '' : 'skipped';
+      const you = H('span', `font:500 15px ${FONT};color:#6E5A4C`); you.textContent = c.d.ok ? '' : c.d.w ? c.d.w.join('   ') : 'skipped';
       w.append(tag, H('div', 'box-sizing:border-box;padding:22px 16px 14px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:16px;box-shadow:0 3px 0 #4A2E1E,0 18px 26px -18px rgba(74,46,30,.55)', q, H('div', 'margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap', a, you)));
       row.append(w);
     });
@@ -443,7 +538,7 @@ export function createDrills(deps) {
     (deps.mount || document.body).append(ui.root);
     setupRound(S.doneToday + 1);         // 3 a day is the plan, not a lock: past it, rounds go on as extras
     S.iv = setInterval(() => {
-      if (S.phase !== 'run' || S.pending) return;   // a right answer on its way out finishes first
+      if (S.phase !== 'run' || S.pending || S.mode !== 'timed') return;   // a card on its way out finishes first; learning rounds have no clock
       S.now = Date.now();
       if (S.now - S.t0 >= ROUND_SECS * 1000) { endRound(); renderAll(true); } else tickView();
     }, 100);
