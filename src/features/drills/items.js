@@ -12,6 +12,8 @@
  * `val` reads an answer the way he writes it (√, a/b, a√b) as a number; `near` compares two.
  * Pure: no DOM, no storage (the stats and the level progress are handed in).
  */
+import { MORE } from './items-more.js';
+
 export const gcd = (a, b) => { a = Math.abs(a); b = Math.abs(b); while (b) [a, b] = [b, a % b]; return a; };
 const lcm = (a, b) => a / gcd(a, b) * b;
 const R = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
@@ -198,6 +200,8 @@ export const SKILLS = {
   Powers: { target: 6, levels: POWERS, make() { return pick(POWERS).make(); } },
   Trig: { target: 6, levels: TRIGS, make() { return pick(TRIGS).make(); } },
   Factoring: { target: 9, levels: FACTOR, make() { return pick(FACTOR).make(); } },
+  // the NUET-spec skills (items-more.js)
+  ...Object.fromEntries(Object.entries(MORE).map(([k, v]) => [k, { ...v, make() { return pick(v.levels).make(); } }])),
 };
 export const SKILL_NAMES = Object.keys(SKILLS);
 

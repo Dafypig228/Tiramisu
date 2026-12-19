@@ -102,7 +102,10 @@ export function sweepBox(P, width, z = 1) {
   P.forEach((p, i) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
   const w = x1 - x0, h = y1 - y0;
   // lying flat (as wide as 1.5x its height): every digit, his 4 written down-up-down included, is taller than wide
-  if (w < 100 / z || w < 1.5 * h || L < 1.8 * w || turns(P, 'x', w, 0.25) < 2) return null;
+  if (w < 100 / z || w < 1.5 * h) return null;
+  // there and back once is enough when it is long and flat (a strike through a word); otherwise two turns
+  const once = w >= 3 * h && L >= 1.6 * w && turns(P, 'x', w, 0.5) >= 1;
+  if (!once && (L < 1.8 * w || turns(P, 'x', w, 0.25) < 2)) return null;
   const pad = (width || 3) * 1.5;
   return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
 }
@@ -116,7 +119,13 @@ export function sweepBox(P, width, z = 1) {
  * @param {{x0:number,y0:number,x1:number,y1:number}} b  sweepBox's box   @param {number} z  zoom
  */
 export function sweepHits(scr, pts, b, z = 1) {
-  if (!pts || pts.length < 2) return false;
+  if (!pts || pts.length < 1) return false;
+  // a word (or any small marks) it strikes through: the sweep crosses the stroke, and the stroke sits inside the sweep's length
+  { let sx0 = Infinity, sx1 = -Infinity; for (const p of pts) { sx0 = Math.min(sx0, p.x); sx1 = Math.max(sx1, p.x); }
+    const mid = (sx0 + sx1) / 2;
+    const flat = b.x1 - b.x0 >= 3 * (b.y1 - b.y0);   // a strike through writing is long and flat; a big 2 is not
+    if (flat && pts.length > 1 && mid >= b.x0 && mid <= b.x1 && crossCount(scr, pts) >= 1) return true; }
+  if (pts.length < 2) return false;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, inside = 0;
   for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1) inside++; }
   const w = x1 - x0, h = y1 - y0, lg = Math.max(w, h), sh = Math.min(w, h);

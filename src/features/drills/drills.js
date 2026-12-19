@@ -508,7 +508,7 @@ export function createDrills(deps) {
     const on = S.answers < HINT_UNTIL && S.phase !== 'end';
     ui.hint.style.display = on ? 'flex' : 'none';
     if (!on) return;
-    const cardBottom = cardRect().y1 + (S.phase === 'ready' ? 56 : 0);   // under the skill chips while they show
+    const cardBottom = cardRect().y1 + (ui.skills.style.display !== 'none' ? ui.skills.offsetHeight + 18 : 0);   // under the skill chips while they show
     ui.hint.style.top = (cardBottom + 26) + 'px';
     if (!ui.hint.firstChild) {
       for (const [icon, text] of HINTS) { const s = H('span', 'display:flex;align-items:center;gap:8px'); s.append(svgHtml(icon), text); ui.hint.append(s); }
