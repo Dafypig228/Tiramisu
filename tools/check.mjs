@@ -552,6 +552,9 @@ checked++;
   const squarefree = (n) => { for (let d = 2; d * d <= n; d++) if (n % (d * d) === 0) return false; return true; };
   const simplest = (a) => {
     if (/^-?\d+(\.\d+)?$/.test(a)) return true;                // a plain number (percent answers may have a decimal)
+    a = a.replace(/^-/, '');                                       // a minus in front changes nothing below (trig, roots)
+    let r = a.match(/^(\d*)√(\d+)\/(\d+)$/);                       // a√b/c (exact trig values): b squarefree, a and c share nothing
+    if (r) return squarefree(+r[2]) && +r[2] > 1 && r[1] !== '1' && +r[3] > 1 && items.gcd(+(r[1] || 1), +r[3]) === 1;
     let m = a.match(/^(\d*)√(\d+)$/);                              // a√b, b squarefree
     if (m) return squarefree(+m[2]) && +m[2] > 1 && m[1] !== '1';
     m = a.match(/^(\d+)\/(\d+)$/);                                // a/b in lowest terms, b > 1

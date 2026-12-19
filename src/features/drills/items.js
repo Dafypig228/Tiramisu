@@ -97,10 +97,107 @@ const PERCENT = [
     } },
 ];
 
+/* ---------- Powers ---------- */
+// q text may carry ^{…} for a raised power; drills.js shows it as a superscript
+const pw = (b, e) => b + '^{' + e + '}';
+const POWERS = [
+  { name: 'Powers to know', how: 'Know these by heart: powers of 2 up to 2^{10} = 1024, of 3 up to 3^{5} = 243, of 5 up to 5^{4} = 625. Build one from the one before: 2^{7} = 2 × 2^{6} = 128.',
+    make() { const [b, e] = pick([[2, R(3, 10)], [3, R(2, 5)], [5, R(2, 4)], [4, R(2, 4)], [6, 2], [7, 2]]); const v = b ** e; return { q: 'Work out ' + pw(b, e) + '.', a: String(v), key: b + '^' + e, w: e === 2 ? [b + ' × ' + b + ' = ' + v] : [pw(b, e - 1) + ' = ' + b ** (e - 1), '× ' + b + ' = ' + v] }; } },
+  { name: 'Index laws', how: 'Same base: multiplying adds the powers, dividing takes them away, a power of a power multiplies them. 2^{3} × 2^{4} = 2^{7}, (2^{3})^{2} = 2^{6}.',
+    make() {
+      const b = pick([2, 3, 5, 7]), m = R(2, 7), n = R(2, 6), t = pick(['mul', 'div', 'pow']);
+      if (t === 'mul') return { q: pw(b, m) + ' × ' + pw(b, n) + ' = ' + pw(b, 'n') + '. What is n?', a: String(m + n), key: 'mul' + m + n, w: ['multiplying: add the powers', m + ' + ' + n + ' = ' + (m + n)] };
+      if (t === 'div') { const M = m + n; return { q: pw(b, M) + ' ÷ ' + pw(b, n) + ' = ' + pw(b, 'n') + '. What is n?', a: String(m), key: 'div' + M + n, w: ['dividing: take the powers away', M + ' − ' + n + ' = ' + m] }; }
+      const k = R(2, 4); return { q: '(' + pw(b, m) + ')^{' + k + '} = ' + pw(b, 'n') + '. What is n?', a: String(m * k), key: 'pow' + m + k, w: ['power of a power: multiply', m + ' × ' + k + ' = ' + m * k] };
+    } },
+  { name: 'Zero and negative', how: 'Anything to the power 0 is 1. A negative power flips it: 2^{-3} = 1/2^{3} = 1/8. A fraction flips too: (1/2)^{-2} = 2^{2} = 4.',
+    make() {
+      const t = pick(['neg', 'neg', 'flip', 'zero']);
+      if (t === 'zero') { const b = pick([7, 13, 2.5, 100]); return { q: 'Work out ' + pw(b, 0) + '.', a: '1', key: b + '^0', w: ['anything to the power 0 is 1'] }; }
+      const [b, e] = pick([[2, 3], [2, 4], [2, 5], [3, 2], [3, 3], [4, 2], [5, 2], [10, 2]]);
+      if (t === 'neg') return { q: 'Work out ' + pw(b, -e) + '. Write it as a fraction.', a: '1/' + b ** e, key: b + '^-' + e, w: ['negative power: flip it', pw(b, -e) + ' = 1/' + pw(b, e), '= 1/' + b ** e] };
+      return { q: 'Work out (1/' + b + ')^{-' + e + '}.', a: String(b ** e), key: '(1/' + b + ')^-' + e, w: ['negative power: flip it', '(1/' + b + ')^{-' + e + '} = ' + pw(b, e), '= ' + b ** e] };
+    } },
+  { name: 'Fractional powers', how: 'The bottom of the power is a root, the top is a power. Root first, it keeps the numbers small: 8^{2/3} = (∛8)^{2} = 2^{2} = 4. A minus flips it.',
+    make() {
+      const [r, root] = pick([[2, 4], [2, 9], [2, 16], [2, 25], [2, 36], [2, 49], [2, 64], [2, 81], [2, 100], [3, 8], [3, 27], [3, 64], [3, 125], [4, 16], [4, 81]]);
+      const base = Math.round(root ** (1 / r)), top = pick([1, 1, 2, 3].filter((t) => base ** t <= 1000)), neg = Math.random() < .25;
+      const e = (neg ? '-' : '') + top + '/' + r, v = base ** top, a = neg ? '1/' + v : String(v);
+      const rt = r === 2 ? '√' + root : r === 3 ? '∛' + root : '∜' + root;
+      return { q: 'Work out ' + pw(root, e) + '.', a, key: root + '^' + e, w: [rt + ' = ' + base, ...(top > 1 ? [base + '^{' + top + '} = ' + v] : []), ...(neg ? ['minus: flip it, so 1/' + v] : [])] };
+    } },
+];
+
+/* ---------- Exact trig values ---------- */
+const TRIG = { sin: { 0: '0', 30: '1/2', 45: '√2/2', 60: '√3/2', 90: '1' }, cos: { 0: '1', 30: '√3/2', 45: '√2/2', 60: '1/2', 90: '0' }, tan: { 0: '0', 30: '√3/3', 45: '1', 60: '√3' } };
+const RAD = { 30: 'π/6', 45: 'π/4', 60: 'π/3', 90: 'π/2', 120: '2π/3', 135: '3π/4', 150: '5π/6', 180: 'π' };
+const neg = (v) => (v === '0' ? '0' : v[0] === '-' ? v.slice(1) : '-' + v);
+/** The value at any multiple of 30° or 45°, from the 0°–90° table: the reference angle and the sign of the quadrant. */
+function trigAt(f, deg) {
+  const d = ((deg % 360) + 360) % 360, q = Math.floor(d / 90), ref = q === 0 ? d : q === 1 ? 180 - d : q === 2 ? d - 180 : 360 - d;
+  if (f === 'tan' && ref === 90) return null;
+  const v = TRIG[f][ref];
+  const sx = q === 0 || q === 3 ? 1 : -1, sy = q < 2 ? 1 : -1;                 // signs of cos and sin
+  const s = f === 'sin' ? sy : f === 'cos' ? sx : sx * sy;
+  return { v: s < 0 ? neg(v) : v, ref, q: q + 1 };
+}
+const TRIGS = [
+  { name: 'Exact values', how: 'One table to know: sin 30° = 1/2, sin 45° = √2/2, sin 60° = √3/2. cos is the same list backwards. tan = sin/cos: tan 30° = √3/3, tan 45° = 1, tan 60° = √3.',
+    make() {
+      const f = pick(['sin', 'cos', 'tan']), d = pick(f === 'tan' ? [0, 30, 45, 60] : [0, 30, 45, 60, 90]), v = TRIG[f][d];
+      const w = f === 'tan' && d === 30 ? ['tan 30° = 1/√3', '= √3/3'] : f === 'cos' && d ? ['cos ' + d + '° = sin ' + (90 - d) + '°', '= ' + v] : [f + ' ' + d + '° = ' + v];
+      return { q: 'What is ' + f + ' ' + d + '°? Exact value.', a: v, key: f + d, w };
+    } },
+  { name: 'Any angle', how: 'Find the angle to the nearest x-axis (the reference angle) and take its value. Then the sign: All positive in the 1st quarter, Sin in the 2nd, Tan in the 3rd, Cos in the 4th.',
+    make() {
+      let f, d, t;
+      do { f = pick(['sin', 'cos', 'tan']); d = pick([120, 135, 150, 180, 210, 225, 240, 270, 300, 315, 330]); t = trigAt(f, d); } while (!t);
+      return { q: 'What is ' + f + ' ' + d + '°? Exact value.', a: t.v, key: f + d, w: [d + '° is in quarter ' + t.q + ', reference angle ' + t.ref + '°', f + ' ' + t.ref + '° = ' + TRIG[f][t.ref], 'sign in quarter ' + t.q + ': ' + f + ' ' + d + '° = ' + t.v] };
+    } },
+  { name: 'Radians', how: 'π is 180°. So π/6 = 30°, π/4 = 45°, π/3 = 60°, π/2 = 90°. Turn the angle into degrees, then use the table.',
+    make() {
+      let f, d, t;
+      do { f = pick(['sin', 'cos', 'tan']); d = pick([30, 45, 60, 90, 120, 135, 150, 180]); t = trigAt(f, d); } while (!t);
+      return { q: 'What is ' + f + '(' + RAD[d] + ')? Exact value.', a: t.v, key: f + RAD[d], w: [RAD[d] + ' = ' + d + '°', f + ' ' + d + '° = ' + t.v] };
+    } },
+  { name: 'Find the angle', how: 'Read the table backwards. sin x = 1/2 with x between 0° and 90°: x = 30°. Check which function and which value.',
+    make() {
+      const f = pick(['sin', 'cos', 'tan']), d = pick(f === 'tan' ? [30, 45, 60] : [30, 45, 60]), v = TRIG[f][d];
+      return { q: f + ' x = ' + v + ', and 0° < x < 90°. What is x, in degrees?', a: String(d), key: f + '=' + v, w: [f + ' ' + d + '° = ' + v, 'x = ' + d] };
+    } },
+];
+
+/* ---------- Factoring ---------- */
+const sgn = (n) => (n < 0 ? '− ' + -n : '+ ' + n);
+const quad = (b, c) => 'x²' + (b ? ' ' + (b === 1 ? '+ ' : b === -1 ? '− ' : sgn(b)) + 'x' : '') + (c ? ' ' + sgn(c) : '');
+const FACTOR = [
+  { name: 'Add and multiply', how: 'Factorising x² + bx + c needs two numbers that multiply to c and add to b. Go through the factor pairs of c and stop at the pair with the right sum.',
+    make() { const p = R(1, 9), q = R(p, 12); return { q: 'Two numbers multiply to ' + p * q + ' and add to ' + (p + q) + '. What is the bigger one?', a: String(q), key: 'pq' + p + q, w: [p * q + ' = ' + p + ' × ' + q, p + ' + ' + q + ' = ' + (p + q), 'bigger: ' + q] }; } },
+  { name: 'Factorise', how: 'x² + bx + c = (x + p)(x + q) where p × q = c and p + q = b. Signs: c negative means one plus and one minus.',
+    make() {
+      let p, q; do { p = pick([-1, 1]) * R(1, 9); q = pick([-1, 1]) * R(1, 9); } while (p + q === 0 || p === 0);
+      return { q: quad(p + q, p * q) + ' = (x ' + sgn(p) + ')(x + k). What is k?', a: String(q), key: 'f' + p + ',' + q, w: ['k × ' + (p < 0 ? '(' + p + ')' : p) + ' = ' + p * q + ', and ' + (p < 0 ? '(' + p + ')' : p) + ' + k = ' + (p + q), 'k = ' + q] };
+    } },
+  { name: 'Difference of squares', how: 'a² − b² = (a − b)(a + b). Spot the two squares: 9x² − 16 = (3x)² − 4² = (3x − 4)(3x + 4).',
+    make() {
+      const a = pick([1, 1, 2, 3, 4, 5]); let b = R(2, 11); while (gcd(a, b) > 1) b = R(2, 11); const ax = a === 1 ? 'x' : a + 'x', A = a === 1 ? 'x²' : a * a + 'x²';
+      return { q: A + ' − ' + b * b + ' = (' + ax + ' − ' + b + ')(' + ax + ' + k). What is k?', a: String(b), key: 'd' + a + ',' + b, w: [A + ' = (' + ax + ')²,  ' + b * b + ' = ' + b + '²', 'so k = ' + b] };
+    } },
+  { name: 'Roots', how: 'Factorise, then each bracket can be 0: (x − 2)(x − 3) = 0 gives x = 2 or x = 3. The root is the number with its sign flipped.',
+    make() {
+      let p, q; do { p = pick([-1, 1]) * R(1, 9); q = pick([-1, 1]) * R(1, 9); } while (p === q);
+      const big = Math.random() < .5, r1 = -p, r2 = -q, ans = big ? Math.max(r1, r2) : Math.min(r1, r2);
+      return { q: quad(p + q, p * q) + ' = 0. What is the ' + (big ? 'larger' : 'smaller') + ' root?', a: String(ans), key: 'r' + p + ',' + q + big, w: ['= (x ' + sgn(p) + ')(x ' + sgn(q) + ')', 'x = ' + r1 + ' or x = ' + r2, (big ? 'larger' : 'smaller') + ': ' + ans] };
+    } },
+];
+
 export const SKILLS = {
   Surds: { target: 7, levels: SURDS, make() { return pick(SURDS).make(); } },
   Fractions: { target: 9, levels: FRACTIONS, make() { return pick(FRACTIONS).make(); } },
   Percent: { target: 10, levels: PERCENT, make() { return pick(PERCENT).make(); } },
+  Powers: { target: 6, levels: POWERS, make() { return pick(POWERS).make(); } },
+  Trig: { target: 6, levels: TRIGS, make() { return pick(TRIGS).make(); } },
+  Factoring: { target: 9, levels: FACTOR, make() { return pick(FACTOR).make(); } },
 };
 export const SKILL_NAMES = Object.keys(SKILLS);
 

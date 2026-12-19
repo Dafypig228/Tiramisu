@@ -179,7 +179,7 @@ export function createPause(deps) {
     // visible canvas), so the ink is there whatever the canvas is doing.
     try {
       const dpr = window.devicePixelRatio || 1;
-      snap.width = Math.max(1, Math.min(2400, Math.round(vw * dpr * 0.6)));
+      snap.width = Math.max(1, Math.min(1400, Math.round(vw * dpr * 0.6)));   // a preview: 1400 px is plenty, and painting it is the slow part of opening
       snap.height = Math.max(1, Math.round(snap.width * vh / vw));
       const g = snap.getContext('2d');
       if (deps.paintBoard) deps.paintBoard(g, snap.width);

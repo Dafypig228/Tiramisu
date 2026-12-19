@@ -31,6 +31,7 @@
 import { readAnswer, learnFromSeen, initReader, box } from './reader.js';
 import { SKILLS, SKILL_NAMES, val, near, nextItem, noteResult, roundPlan, noteLevel, shownLines, progressOf } from './items.js';
 import { appendLog } from '../../you/log.js';
+import { scribbleBox, mostlyInside } from '../../desk/ink.js';
 
 export const ROUND_SECS = 60;
 export const ROUNDS_PER_DAY = 3;
@@ -109,6 +110,34 @@ export function judge(txt, it) {
   return { ok, note: eq ? (/\/.*√/.test(txt) ? 'no √ under the line' : 'simplify further') : '' };
 }
 
+/**
+ * Was the stroke a scratch-out, and over what box? The board's rule (desk/ink.js scribbleBox: 12+
+ * points, a path 3.2x its size, five turns with legs of a quarter of the span) counts turns only
+ * along the stroke's longer side. A quick scratch over a tall digit drifts downward and ends up
+ * taller than wide, so here the same test also runs along the other side.
+ */
+export function scratchBox(st) {
+  const P = st.map(([x, y]) => ({ x, y }));
+  const b = scribbleBox(P, 3.4, 1);
+  if (b || P.length < 10) return b;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, L = 0;
+  P.forEach((p, i) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
+  const w = x1 - x0, h = y1 - y0, ext = Math.max(w, h);
+  if (ext < 10 || L < 3.2 * ext) return null;
+  for (const ax of ['x', 'y']) {
+    const span = ax === 'x' ? w : h;
+    if (span < 10) continue;
+    let flips = 0, dir = 0, legStart = P[0][ax];
+    for (let i = 1; i < P.length; i++) {
+      const d = Math.sign(P[i][ax] - P[i - 1][ax]); if (!d) continue;
+      if (dir && d !== dir && Math.abs(P[i - 1][ax] - legStart) > span * 0.4) { flips++; legStart = P[i - 1][ax]; }
+      if (!dir || d !== dir) dir = d;
+    }
+    if (flips >= 5) { const pad = 3.4 * 1.5; return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad }; }
+  }
+  return null;
+}
+
 /* ---------- the screen ---------- */
 const H = (tag, css, ...kids) => {
   const el = document.createElement(tag);
@@ -118,6 +147,15 @@ const H = (tag, css, ...kids) => {
 };
 const SVGNS = 'http://www.w3.org/2000/svg';
 const FONT = 'Fredoka, system-ui, sans-serif';
+/** Text with ^{…} parts raised (powers in Powers items), as DOM nodes. */
+function rich(text) {
+  const f = document.createDocumentFragment(), parts = String(text).split(/\^\{([^}]*)\}/);
+  parts.forEach((p, i) => { if (!p) return; if (i % 2) { const u = document.createElement('sup'); u.textContent = p; u.style.cssText = 'font-size:.66em;line-height:0'; f.append(u); } else f.append(p); });
+  return f;
+}
+const SUP = { '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹', '-': '⁻', 'n': 'ⁿ' };
+/** The same text flat, for places that only take plain text: ^{-3} → ⁻³, anything else → ^(…). */
+const flat = (text) => String(text).replace(/\^\{([^}]*)\}/g, (_, e) => ([...e].every((c) => SUP[c]) ? [...e].map((c) => SUP[c]).join('') : '^(' + e + ')'));
 const svgHtml = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.firstElementChild; };
 const pathD = (p) => 'M' + p.map((q) => q[0].toFixed(1) + ' ' + q[1].toFixed(1)).join(' L');
 const dayNum = () => Math.floor((Date.now() - new Date().getTimezoneOffset() * 60000) / 864e5);
@@ -156,7 +194,7 @@ export function createDrills(deps) {
       phase: 'ready', cur: null, skill: SKILL_NAMES[0], round: n + 1, doneToday: n,
       done: [], backs: [], t0: 0, now: 0, itemT0: 0, ink: [], tags: [], drawing: null, pending: false,
       answers: readJson(storage, ANSWERS_KEY, 0) | 0, stats: readJson(storage, STATS_KEY, {}), timers: [], iv: 0, ck: 0,
-      prog: readJson(storage, LEVELS_KEY, {}), mode: 'timed', levels: null, events: [], shown: 0, how: false,
+      prog: readJson(storage, LEVELS_KEY, {}), mode: 'timed', levels: null, events: [], shown: 0, how: false, undo: [], redo: [],
     };
   }
   const later = (fn, ms) => { const t = setTimeout(() => { if (S) fn(); }, ms); S.timers.push(t); };
@@ -204,7 +242,7 @@ export function createDrills(deps) {
     S.backs = backs.filter((b) => b !== due);
     S.pending = true;
     const next = () => {
-      S.ink = []; S.tags = []; ui.inkG.style.opacity = '1'; ui.ghost.replaceChildren();
+      S.ink = []; S.tags = []; S.undo = []; S.redo = []; ui.inkG.style.opacity = '1'; ui.ghost.replaceChildren();
       if (S.mode === 'learn' && (S.done.length >= LEARN_CARDS || S.events.some((e) => e.ev === 'timed'))) { S.pending = false; endRound(); renderAll(true); return; }
       S.cur = due ? due.it : makeItem();
       S.itemT0 = Date.now(); S.now = S.itemT0; S.ck++;
@@ -232,9 +270,13 @@ export function createDrills(deps) {
       setupRound(S.round + 1); start(); renderAll(true); return;
     }
     if (S.phase === 'ready') start();
-    if (isScribble(st)) {
-      const gone = scribbled(S.ink, st);
+    // scribble erase: the board's own rule (desk/ink.js scribbleBox, 60% of a stroke under the scratch),
+    // so the pen erases here exactly as it does on the board
+    const sb = scratchBox(st);
+    if (sb) {
+      const gone = S.ink.filter((k) => !k.loop && mostlyInside(k.p.map(([x, y]) => ({ x, y })), sb));
       if (gone.length) {
+        snap();
         // rubbing out means rewriting: the submit marks and their tags go too
         S.ink = S.ink.filter((k) => !gone.includes(k) && !k.loop);
         S.tags = [];
@@ -251,14 +293,25 @@ export function createDrills(deps) {
     }
     const inside = findInLoop(S.ink, st);
     if (inside.length) { answerFrom(inside, { id, p: st, loop: true }, S.ink, sbox(st)); return; }
+    snap();
     S.ink = [...S.ink, { id, p: st }];
     renderInk();
+  }
+  /* ---------- undo / redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y): the ink and its tags on this card ---------- */
+  function snap() { S.undo.push({ ink: S.ink, tags: S.tags }); if (S.undo.length > 60) S.undo.shift(); S.redo = []; }
+  function undoInk(back) {
+    if (!S || S.pending || S.phase === 'end') return;
+    const from = back ? S.undo : S.redo, to = back ? S.redo : S.undo, st = from.pop();
+    if (!st) return;
+    to.push({ ink: S.ink, tags: S.tags });
+    S.ink = st.ink; S.tags = st.tags; renderInk(); renderTags();
   }
   function cardRect() { return ui.card ? { x0: CARD.x0, y0: CARD.y0, x1: CARD.x1, y1: CARD.y0 + ui.card.offsetHeight } : CARD; }
   function answerFrom(strokes, mark, ink, b) {
     const txt = readAnswer(strokes.map((k) => k.p));
     const j = judge(txt, S.cur);
     const tag = { loop: mark.id, x: Math.min(b.x1 + 18, 1040), y: Math.max(b.y0, cardRect().y1 + 10), ok: j.ok, txt: txt || '?', note: j.note };
+    snap();
     S.ink = [...ink, mark]; S.tags = [...S.tags.filter((t) => !t.ok), tag];
     S.answers++; writeJson(storage, ANSWERS_KEY, S.answers);
     renderInk(); renderTags(); renderHint();
@@ -299,7 +352,8 @@ export function createDrills(deps) {
   function build() {
     const root = H('div', `position:fixed;inset:0;z-index:7000;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;font-family:${FONT};color:#2A1D16;background-color:#F7EBDA;background-image:radial-gradient(ellipse at 22% 18%, rgba(255,251,244,.9) 0%, rgba(255,251,244,0) 55%), radial-gradient(#DFC5A8 1.3px, transparent 1.4px);background-size:100% 100%, 28px 28px`);
     root.className = 'dr-root'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'Drills'); root.tabIndex = -1;
-    const stage = H('div', 'position:absolute;left:0;top:0;width:1280px;height:800px;transform-origin:0 0');
+    const outer = H('div', 'position:absolute;left:0;top:0;transform-origin:0 0');
+    const stage = H('div', 'position:absolute;width:1280px;height:800px');
     const pile = H('div', 'position:absolute;left:40px;top:560px;width:230px;height:160px;pointer-events:none');
     const cardBox = H('div', '');
     const ghost = H('div', '');
@@ -315,9 +369,10 @@ export function createDrills(deps) {
     const end = H('div', '');
     const left = H('div', BAR + 'left:16px;padding:3px 12px 3px 6px'); left.dataset.ui = '1';
     const right = H('div', BAR + 'right:16px;padding:3px 10px 3px 4px'); right.dataset.ui = '1';
-    stage.append(pile, cardBox, ghost, hint, svg, tags, end, left, right);
-    root.append(stage);
-    ui = { root, stage, pile, cardBox, ghost, hint, inkG, live, tags, end, left, right, card: null, pace: null, clock: null, clockWrap: null, rightTxt: null };
+    stage.append(pile, cardBox, ghost, hint, svg, tags, end);
+    outer.append(stage, left, right);
+    root.append(outer);
+    ui = { root, outer, stage, pile, cardBox, ghost, hint, inkG, live, tags, end, left, right, card: null, pace: null, clock: null, clockWrap: null, rightTxt: null };
     root.addEventListener('pointerdown', onDown);
     root.addEventListener('pointermove', onMove);
     root.addEventListener('pointerup', onUp);
@@ -332,11 +387,16 @@ export function createDrills(deps) {
   }
   function fit() {
     if (!ui) return;
-    const s = Math.min(window.innerWidth / 1280, window.innerHeight / 800);
-    ui.stage.style.transform = `translate(${(window.innerWidth - 1280 * s) / 2}px,${(window.innerHeight - 800 * s) / 2}px) scale(${s})`;
+    // one scale for everything; the outer layer is the whole window in those units, so the bars sit at
+    // its real edges on a wide screen, and the 1280 x 800 middle (card, ink, end screen) is centred in it
+    const s = Math.min(window.innerWidth / 1280, window.innerHeight / 800), W = window.innerWidth / s, Hh = window.innerHeight / s;
+    Object.assign(ui.outer.style, { width: W + 'px', height: Hh + 'px', transform: `scale(${s})` });
+    Object.assign(ui.stage.style, { left: (W - 1280) / 2 + 'px', top: (Hh - 800) / 2 + 'px' });
   }
   function onKey(e) {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (ui && ui.how) closeHow(); else close(); return; }
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); e.stopPropagation(); undoInk(k === 'z' && !e.shiftKey); return; }
     e.stopPropagation();                         // the hidden board gets no shortcuts while the drills are open
   }
 
@@ -351,7 +411,7 @@ export function createDrills(deps) {
   // worked lines under a question: `n` of them shown, then a dashed blank where his part starts
   function workLines(it, n, open) {
     const box = H('div', `margin-top:12px;padding:10px 14px;border:2px dashed #D8BE9C;border-radius:12px;background:#FFFDF8;display:flex;flex-direction:column;gap:4px;font:500 21px ${FONT};color:#4A3426`);
-    it.w.slice(0, n).forEach((l) => { const d = H('div', ''); d.textContent = l; box.append(d); });
+    it.w.slice(0, n).forEach((l) => { const d = H('div', ''); d.append(rich(l)); box.append(d); });
     if (open) { const d = H('div', 'height:22px;margin-top:2px;border-bottom:2px dashed #D9A45A;width:46%'); box.append(d); }
     return box;
   }
@@ -362,7 +422,7 @@ export function createDrills(deps) {
     const card = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E,0 14px 26px -16px rgba(74,46,30,.5),inset 0 2px 0 #fff;transform:rotate(-.8deg)');
     card.className = 'dr-card'; card.dataset.role = 'card';
     const note = H('span', `font:500 15px ${FONT};color:#8A6A52`); note.textContent = S.done.some((d) => d.q === it.q && !d.ok) ? 'back again' : '';
-    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
+    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.append(rich(it.q));
     const head = H('div', 'display:flex;align-items:center;gap:10px', chip(levelName(it.lvl) + ' \u00b7 ' + (S.done.length + 1)), note);
     if (S.mode === 'learn') head.append(H('span', 'flex:1'), howChip());
     card.append(head, q);
@@ -382,7 +442,7 @@ export function createDrills(deps) {
   function showSolution(it) {
     const c = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E,0 14px 26px -16px rgba(74,46,30,.5),inset 0 2px 0 #fff;transform:rotate(-.8deg);pointer-events:none;z-index:3');
     c.className = 'dr-in';
-    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
+    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.append(rich(it.q));
     const a = H('span', `padding:2px 12px;border:2px solid #4A2E1E;border-radius:9px;background:#E4F0D6;font:600 24px ${FONT}`); a.textContent = it.a;
     const lab = H('span', `font:500 16px ${FONT};color:#6E5A4C`); lab.textContent = 'how it goes';
     c.append(H('div', 'display:flex;align-items:center;gap:10px', chip(levelName(it.lvl)), lab), q, workLines(it, it.w.length, false), H('div', 'margin-top:12px;display:flex;align-items:center;gap:10px', a));
@@ -404,18 +464,18 @@ export function createDrills(deps) {
     veil.dataset.ui = '1';
     const sheet = H('div', 'width:760px;max-height:640px;overflow:auto;box-sizing:border-box;padding:22px 26px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:20px;box-shadow:0 3px 0 #4A2E1E,0 22px 40px -18px rgba(74,46,30,.6),inset 0 2px 0 #fff;transform:rotate(-.4deg)');
     sheet.className = 'dr-in';
-    const how = H('div', `margin-top:14px;font:500 21px ${FONT};line-height:1.45`); how.textContent = L.how;
+    const how = H('div', `margin-top:14px;font:500 21px ${FONT};line-height:1.45`); how.append(rich(L.how));
     sheet.append(chip(levelName(lvl), 16), how);
     for (let k = 0; k < 2; k++) {
       const it = { ...L.make(), lvl };
-      const q = H('div', `margin-top:18px;font:600 19px ${FONT};line-height:1.35`); q.textContent = 'Example ' + (k + 1) + ': ' + it.q;
+      const q = H('div', `margin-top:18px;font:600 19px ${FONT};line-height:1.35`); q.append('Example ' + (k + 1) + ': ', rich(it.q));
       sheet.append(q, workLines(it, it.w.length, false));
     }
     const foot = H('div', `margin-top:16px;font:500 16px ${FONT};color:#8A6A52`); foot.textContent = 'Tap anywhere to close.';
     sheet.append(foot);
     veil.append(sheet);
     veil.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); closeHow(); });
-    closeHow(); ui.how = veil; ui.stage.append(veil);
+    closeHow(); ui.how = veil; ui.outer.append(veil);
   }
   function closeHow() {
     if (ui && ui.how) { ui.how.remove(); ui.how = null; }
@@ -423,7 +483,7 @@ export function createDrills(deps) {
   function showGhost(it, ok) {
     const g = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E;pointer-events:none;z-index:3');
     g.className = ok ? 'dr-away' : 'dr-back';
-    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.textContent = it.q;
+    const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.append(rich(it.q));
     g.append(chip(levelName(it.lvl)), q);
     ui.ghost.replaceChildren(g);
   }
@@ -435,7 +495,7 @@ export function createDrills(deps) {
     lab.textContent = 'comes back: ' + S.backs.length;
     ui.pile.append(lab);
     S.backs.forEach((b, k) => {
-      const t = b.it.q.length > 60 ? b.it.q.slice(0, 58) + '…' : b.it.q;
+      const fq = flat(b.it.q), t = fq.length > 60 ? fq.slice(0, 58) + '…' : fq;
       const c = H('div', `position:absolute;left:${k * 14}px;top:${-k * 10}px;width:200px;box-sizing:border-box;padding:10px 12px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:12px;box-shadow:0 3px 0 #4A2E1E;transform:rotate(${[-5, 3, -2, 4][k % 4]}deg);font:500 14px ${FONT};line-height:1.3`);
       c.className = 'dr-in'; c.textContent = t; ui.pile.append(c);
     });
@@ -534,9 +594,9 @@ export function createDrills(deps) {
     src.forEach((c, k) => {
       const w = H('div', `position:relative;width:320px;margin-top:${[14, 0, 14][k]}px;transform:rotate(${[-3, 0, 3][k]}deg);animation-delay:${k * .06}s`); w.className = 'dr-in';
       const tag = H('span', `position:absolute;left:50%;top:-17px;transform:translateX(-50%) rotate(${[-3, 2, -2][k]}deg);z-index:2;padding:3px 12px;border:2px solid #4A2E1E;border-radius:10px;background:${c.bg};box-shadow:0 2px 0 #4A2E1E;font:600 15px ${FONT};white-space:nowrap`); tag.textContent = c.tag;
-      const q = H('div', `font:500 17px ${FONT};line-height:1.35`); q.textContent = c.d.q;
+      const q = H('div', `font:500 17px ${FONT};line-height:1.35`); q.append(rich(c.d.q));
       const a = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:9px;background:#E4F0D6;font:600 20px ${FONT}`); a.textContent = c.d.a;
-      const you = H('span', `font:500 15px ${FONT};color:#6E5A4C`); you.textContent = c.d.ok ? '' : c.d.w ? c.d.w.join('   ') : 'skipped';
+      const you = H('span', `font:500 15px ${FONT};color:#6E5A4C`); you.textContent = c.d.ok ? '' : c.d.w ? flat(c.d.w.join('   ')) : 'skipped';
       w.append(tag, H('div', 'box-sizing:border-box;padding:22px 16px 14px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:16px;box-shadow:0 3px 0 #4A2E1E,0 18px 26px -18px rgba(74,46,30,.55)', q, H('div', 'margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap', a, you)));
       row.append(w);
     });
