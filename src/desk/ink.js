@@ -87,6 +87,68 @@ export function mostlyInside(pts, b) {
 }
 
 /**
+ * A sweep: crossing a line out with two or three big strokes back and forth along it, the way
+ * people strike through a word on paper. Not dense enough for scribbleBox, so it only counts when
+ * it lands on ink: the caller erases the strokes it crosses at least twice (crossCount) and
+ * nothing else; a sweep over empty board stays as ink.
+ * Shape: lying flat, 100 px or wider and at least 1.5x as wide as it is tall (bigger and flatter
+ * than any digit; a vertical line is scratched out with scribbleBox's shapes instead), at least two turns along its long side, each leg over a quarter of its length, and a
+ * path at least 1.8x its size (so a plain line or an arc is never one).
+ * @returns {{x0:number,y0:number,x1:number,y1:number}|null} its box, padded like scribbleBox's
+ */
+export function sweepBox(P, width, z = 1) {
+  if (!P || P.length < 6) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, L = 0;
+  P.forEach((p, i) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
+  const w = x1 - x0, h = y1 - y0;
+  // lying flat (as wide as 1.5x its height): every digit, his 4 written down-up-down included, is taller than wide
+  if (w < 100 / z || w < 1.5 * h || L < 1.8 * w || turns(P, 'x', w, 0.25) < 2) return null;
+  const pad = (width || 3) * 1.5;
+  return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+}
+
+/**
+ * Is this stroke what a sweep strikes through? Only a line-like stroke (at least 2.5x as long as
+ * it is wide, 60 px or longer) lying the same way as the sweep, a quarter or more of it inside the
+ * sweep's box, and with the sweep on both sides of it. Digits are never targets here: scratching a
+ * digit out is scribbleBox's job, so a digit written next to another one can never erase it.
+ * @param {{x:number,y:number}[]} scr  the sweep's points   @param {{x:number,y:number}[]} pts  the stroke's
+ * @param {{x0:number,y0:number,x1:number,y1:number}} b  sweepBox's box   @param {number} z  zoom
+ */
+export function sweepHits(scr, pts, b, z = 1) {
+  if (!pts || pts.length < 2) return false;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, inside = 0;
+  for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1) inside++; }
+  const w = x1 - x0, h = y1 - y0, lg = Math.max(w, h), sh = Math.min(w, h);
+  if (lg < 60 / z || lg < 2.5 * sh || inside < 0.25 * pts.length) return false;
+  if ((w >= h) !== (b.x1 - b.x0 >= b.y1 - b.y0)) return false;
+  // it has to go over the line: parts of the sweep both above and below it (a stroke that only
+  // touches the line from one side, like a digit sitting on a fraction bar, is not striking it out)
+  const sorted = pts.slice().sort((p, q) => p.x - q.x), gap = 4 / z;
+  const lineY = (x) => { let lo = 0, hi = sorted.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (sorted[m].x < x) lo = m; else hi = m; } return Math.abs(sorted[lo].x - x) < Math.abs(sorted[hi].x - x) ? sorted[lo].y : sorted[hi].y; };
+  let above = false, below = false;
+  for (const p of scr) { if (p.x < x0 || p.x > x1) continue; const d = p.y - lineY(p.x); if (d < -gap) above = true; else if (d > gap) below = true; if (above && below) return true; }
+  return false;
+}
+
+/** How many times the polyline `a` crosses the polyline `b`. */
+export function crossCount(a, b) {
+  const cr = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  let n = 0;
+  for (let i = 1; i < a.length; i++) {
+    const p1 = a[i - 1], p2 = a[i];
+    for (let j = 1; j < b.length; j++) {
+      const q1 = b[j - 1], q2 = b[j];
+      if (Math.max(p1.x, p2.x) < Math.min(q1.x, q2.x) || Math.max(q1.x, q2.x) < Math.min(p1.x, p2.x)) continue;
+      if (Math.max(p1.y, p2.y) < Math.min(q1.y, q2.y) || Math.max(q1.y, q2.y) < Math.min(p1.y, p2.y)) continue;
+      const d1 = cr(q1, q2, p1), d2 = cr(q1, q2, p2), d3 = cr(p1, p2, q1), d4 = cr(p1, p2, q2);
+      if ((d1 > 0) !== (d2 > 0) && (d3 > 0) !== (d4 > 0)) n++;
+    }
+  }
+  return n;
+}
+
+/**
  * Does a scratch hit this stroke even though most of the stroke is outside it? A small scratch
  * over part of a long line (a fraction bar, an underline, a long arrow) leaves most of the line
  * outside the box, so "60% inside" misses it. It hits when the scratch crosses the stroke twice or

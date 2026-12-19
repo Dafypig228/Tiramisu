@@ -31,14 +31,14 @@
 import { readAnswer, learnFromSeen, initReader, box } from './reader.js';
 import { SKILLS, SKILL_NAMES, val, near, nextItem, noteResult, roundPlan, noteLevel, shownLines, progressOf } from './items.js';
 import { appendLog } from '../../you/log.js';
-import { scribbleBox, mostlyInside, scratchHits } from '../../desk/ink.js';
+import { scribbleBox, mostlyInside, scratchHits, sweepBox, sweepHits } from '../../desk/ink.js';
 
 export const ROUND_SECS = 60;
 export const ROUNDS_PER_DAY = 3;
 /** 'round 2 of 3', then 'round 4 · extra' past the day's three. */
 export const roundLabel = (r) => r <= ROUNDS_PER_DAY ? 'round ' + r + ' of ' + ROUNDS_PER_DAY : 'round ' + r + ' \u00b7 extra';
 export const HINT_UNTIL = 2;                  // the gesture row goes after this many submitted answers
-const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers', LEVELS_KEY = 'tira.drillLevels';
+const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers', LEVELS_KEY = 'tira.drillLevels', SKILL_KEY = 'tira.drillSkill';
 /** A learning round (a new level, no clock) is this many cards, or ends early when the level's clock starts. */
 export const LEARN_CARDS = 8;
 /** How long a skipped card shows its worked solution before the next card comes. */
@@ -170,7 +170,7 @@ export function createDrills(deps) {
       phase: 'ready', cur: null, skill: SKILL_NAMES[0], round: n + 1, doneToday: n,
       done: [], backs: [], t0: 0, now: 0, itemT0: 0, ink: [], tags: [], drawing: null, pending: false,
       answers: readJson(storage, ANSWERS_KEY, 0) | 0, stats: readJson(storage, STATS_KEY, {}), timers: [], iv: 0, ck: 0,
-      prog: readJson(storage, LEVELS_KEY, {}), mode: 'timed', levels: null, events: [], shown: 0, how: false, undo: [], redo: [],
+      prog: readJson(storage, LEVELS_KEY, {}), chosen: readJson(storage, SKILL_KEY, null), mode: 'timed', levels: null, events: [], shown: 0, how: false, undo: [], redo: [],
     };
   }
   const later = (fn, ms) => { const t = setTimeout(() => { if (S) fn(); }, ms); S.timers.push(t); };
@@ -179,7 +179,8 @@ export function createDrills(deps) {
     return nextItem(S.skill, S.stats, last, Math.random, S.levels);
   }
   function setupRound(round) {
-    S.round = round; S.skill = SKILL_NAMES[(round - 1 + dayNum()) % SKILL_NAMES.length];
+    // the skill he picked stays until he picks another (or Mix); with none picked, rounds rotate through all of them
+    S.round = round; S.skill = SKILL_NAMES.includes(S.chosen) ? S.chosen : SKILL_NAMES[(round - 1 + dayNum()) % SKILL_NAMES.length];
     const plan = roundPlan(S.prog, S.skill); S.mode = plan.mode; S.levels = plan.levels; S.events = [];
     S.phase = 'ready'; S.done = []; S.backs = []; S.ink = []; S.tags = []; S.pending = false; S.ck++;
     S.cur = makeItem();
@@ -247,9 +248,9 @@ export function createDrills(deps) {
     }
     if (S.phase === 'ready') start();
     // scribble erase: the board's own rules (desk/ink.js: what counts as a scratch, and what it hits)
-    const sb = scratchBox(st);
-    if (sb) {
-      const sp = pts(st), gone = S.ink.filter((k) => !k.loop && (mostlyInside(pts(k.p), sb) || scratchHits(sp, pts(k.p), sb)));
+    const sb = scratchBox(st), sw = sb ? null : sweepBox(pts(st), 3.4, 1);
+    if (sb || sw) {
+      const sp = pts(st), gone = S.ink.filter((k) => !k.loop && (sb ? mostlyInside(pts(k.p), sb) || scratchHits(sp, pts(k.p), sb) : sweepHits(sp, pts(k.p), sw, 1)));
       if (gone.length) {
         snap();
         // rubbing out means rewriting: the submit marks and their tags go too
@@ -344,10 +345,11 @@ export function createDrills(deps) {
     const end = H('div', '');
     const left = H('div', BAR + 'left:16px;padding:3px 12px 3px 6px'); left.dataset.ui = '1';
     const right = H('div', BAR + 'right:16px;padding:3px 10px 3px 4px'); right.dataset.ui = '1';
-    stage.append(pile, cardBox, ghost, hint, svg, tags, end);
+    const skills = H('div', 'position:absolute;left:140px;width:1000px;justify-content:center');
+    stage.append(pile, cardBox, ghost, hint, svg, tags, end, skills);
     outer.append(stage, left, right);
     root.append(outer);
-    ui = { root, outer, stage, pile, cardBox, ghost, hint, inkG, live, tags, end, left, right, card: null, pace: null, clock: null, clockWrap: null, rightTxt: null };
+    ui = { root, outer, stage, pile, cardBox, ghost, hint, skills, inkG, live, tags, end, left, right, card: null, pace: null, clock: null, clockWrap: null, rightTxt: null };
     root.addEventListener('pointerdown', onDown);
     root.addEventListener('pointermove', onMove);
     root.addEventListener('pointerup', onUp);
@@ -378,7 +380,7 @@ export function createDrills(deps) {
   function renderAll(card) {
     if (!S || !ui) return;
     if (card) renderCard();
-    renderTop(); renderPile(); renderHint(); renderInk(); renderTags(); renderEnd();
+    renderTop(); renderPile(); renderSkills(); renderHint(); renderInk(); renderTags(); renderEnd();
   }
   const cardCss = 'position:absolute;left:330px;top:104px;width:620px;box-sizing:border-box;padding:18px 22px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;';
   function chip(text, size = 15) { const c = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:8px;background:#EBC27A;font:600 ${size}px ${FONT}`); c.textContent = text; return c; }
@@ -425,6 +427,33 @@ export function createDrills(deps) {
   }
   // the "how?" chip sits where the pen already is (on the card, or under the end screen's title), never
   // in a far corner: with a pen, the trip to the screen's edge is the slow part
+  /* ---------- picking the skill: a row of chips under the card before a round starts, and on the end screen ---------- */
+  function pickSkill(k) {
+    if (!S || S.phase === 'run') return;
+    S.chosen = k; writeJson(storage, SKILL_KEY, k);
+    setupRound(S.phase === 'end' ? S.round + 1 : S.round);
+    renderAll(true);
+  }
+  function skillRow() {
+    const row = H('div', 'display:flex;flex-wrap:wrap;justify-content:center;gap:8px;pointer-events:auto');
+    row.dataset.ui = '1';
+    for (const k of ['Mix', ...SKILL_NAMES]) {
+      const on = k === 'Mix' ? !SKILL_NAMES.includes(S.chosen) : S.chosen === k;
+      const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;height:34px;display:inline-flex;align-items:center;padding:0 14px;border:2px solid #4A2E1E;border-radius:10px;background:${on ? '#EBC27A' : '#FFF9F0'};box-shadow:0 2px 0 #4A2E1E;font:600 16px ${FONT};white-space:nowrap`);
+      b.type = 'button'; b.textContent = k; b.dataset.ui = '1';
+      b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); pickSkill(k === 'Mix' ? null : k); });
+      row.append(b);
+    }
+    return row;
+  }
+  function renderSkills() {
+    ui.skills.replaceChildren();
+    const on = S.phase === 'ready' && S.done.length === 0;
+    ui.skills.style.display = on ? 'flex' : 'none';
+    if (!on) return;
+    ui.skills.style.top = (cardRect().y1 + 18) + 'px';
+    ui.skills.append(skillRow());
+  }
   function howChip() {
     const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;pointer-events:auto;height:34px;display:inline-flex;align-items:center;padding:0 14px;border:2px solid #4A2E1E;border-radius:10px;background:#F6E6D0;box-shadow:0 2px 0 #4A2E1E;font:600 17px ${FONT};white-space:nowrap;transform:rotate(-2deg)`);
     b.type = 'button'; b.textContent = 'how?'; b.dataset.ui = '1';
@@ -479,7 +508,7 @@ export function createDrills(deps) {
     const on = S.answers < HINT_UNTIL && S.phase !== 'end';
     ui.hint.style.display = on ? 'flex' : 'none';
     if (!on) return;
-    const cardBottom = cardRect().y1;
+    const cardBottom = cardRect().y1 + (S.phase === 'ready' ? 56 : 0);   // under the skill chips while they show
     ui.hint.style.top = (cardBottom + 26) + 'px';
     if (!ui.hint.firstChild) {
       for (const [icon, text] of HINTS) { const s = H('span', 'display:flex;align-items:center;gap:8px'); s.append(svgHtml(icon), text); ui.hint.append(s); }
@@ -565,6 +594,8 @@ export function createDrills(deps) {
     evs.forEach((t) => { const e = H('div', `font:500 18px ${FONT};color:#4A3426`); e.className = 'dr-in'; e.textContent = t; top.append(e); });
     top.prepend(title, pill);
     top.append(H('div', 'margin-top:4px', howChip()));
+    const pickT = H('div', `margin-top:6px;font:500 16px ${FONT};color:#6E5A4C`); pickT.textContent = 'Next round:';
+    top.append(pickT, skillRow());
     const row = H('div', 'position:absolute;left:0;right:0;top:' + (250 + (S.events.length || learn ? 34 : 0)) + 'px;display:flex;justify-content:center;gap:26px;pointer-events:none');
     src.forEach((c, k) => {
       const w = H('div', `position:relative;width:320px;margin-top:${[14, 0, 14][k]}px;transform:rotate(${[-3, 0, 3][k]}deg);animation-delay:${k * .06}s`); w.className = 'dr-in';

@@ -21,7 +21,7 @@
  * nothing here is sent to a room.
  */
 import { createUndo } from '../board.js';
-import { paintStroke, scribbleBox, mostlyInside, scratchHits, strokeNear } from '../ink.js';
+import { paintStroke, scribbleBox, mostlyInside, scratchHits, sweepBox, sweepHits, strokeNear } from '../ink.js';
 import { isIOS, keepCount, maxPixels, planBase, planRegion, wantedPages } from './budget.js';
 import { deskState } from './state.js';
 import { createRenderer } from './render.js';
@@ -670,10 +670,11 @@ export function createPdfDesk(hooks) {
     let scribbled = false;
     if (effTool() === 'pen' && hooks.settings().scribbleErase !== false && !P.hl) {
       const px = (s) => displayPoints(P.splits, s).map((p) => ({ x: p.x * e.w, y: p.y * e.base }));
-      const box = scribbleBox(px(stroke), penPx(stroke.width, e.w), 1);
-      if (box) {
-        const mine = hooks.clientId(), sp = px(stroke);
-        const hit = S.strokes.filter((s) => s !== stroke && s.pg === e.pageNo && (!s.own || s.own === mine) && (mostlyInside(px(s), box) || scratchHits(sp, px(s), box)));
+      const sp = px(stroke), box = scribbleBox(sp, penPx(stroke.width, e.w), 1);
+      const sw = box ? null : sweepBox(sp, penPx(stroke.width, e.w), 1);   // or a strike-through along a line
+      if (box || sw) {
+        const mine = hooks.clientId();
+        const hit = S.strokes.filter((s) => s !== stroke && s.pg === e.pageNo && (!s.own || s.own === mine) && (box ? mostlyInside(px(s), box) || scratchHits(sp, px(s), box) : sweepHits(sp, px(s), sw, 1)));
         if (hit.length) {
           const gone = new Set(hit.map((s) => s.id).concat(stroke.id));
           for (let i = S.strokes.length - 1; i >= 0; i--) if (gone.has(S.strokes[i].id)) S.strokes.splice(i, 1);

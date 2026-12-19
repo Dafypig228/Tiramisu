@@ -12,7 +12,7 @@ import {
 import { drawGrid, drawGridPoint, gridAt, snapToGrid } from './src/desk/grid.js';
 import { trySnap } from './src/desk/snap.js';
 import { drawMark, drawPoly, drawStamp } from './src/desk/strokes.js';
-import { paintStroke, scribbleBox, scratchHits } from './src/desk/ink.js';
+import { paintStroke, scribbleBox, scratchHits, sweepBox, sweepHits } from './src/desk/ink.js';
 import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
@@ -4265,7 +4265,11 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   // ---- Scribble to erase: scratch back and forth over your own ink with the pen and it's gone ----
   function scribbleTargets(s) {
     const sb = scribbleBox(s.points, s.width, cam.z);   // desk/ink.js: is it a scratch-out, and over what
-    if (!sb) return null;
+    if (!sb) {
+      // a strike-through: two or three big strokes back and forth along a line; it only erases the lines it goes over
+      const sw = sweepBox(s.points, s.width, cam.z);
+      return sw ? objects.filter(o => o !== s && o.id !== s.id && o.type === 'stroke' && sweepHits(s.points, o.points || [], sw, cam.z)) : null;
+    }
     const bx0 = sb.x0, by0 = sb.y0, bx1 = sb.x1, by1 = sb.y1;
     const inBox = (p) => p.x >= bx0 && p.x <= bx1 && p.y >= by0 && p.y <= by1;
     return objects.filter(o => {
