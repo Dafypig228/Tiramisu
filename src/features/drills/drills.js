@@ -46,21 +46,28 @@ const SOLUTION_MS = 2600;
 /* ---------- pen gestures (ported unchanged from the prototype) ---------- */
 const sbox = (s) => box([s]);
 function plen(s) { let d = 0; for (let i = 1; i < s.length; i++) d += Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]); return d; }
-export function isLoop(s) { const b = sbox(s); if (s.length < 8 || b.w < 34 || b.h < 26) return false; return Math.hypot(s[0][0] - s[s.length - 1][0], s[0][1] - s[s.length - 1][1]) < .3 * Math.max(b.w, b.h) && plen(s) > 2.2 * Math.max(b.w, b.h); }
+// loose on purpose: a quick circle around big writing rarely closes neatly
+export function isLoop(s) { const b = sbox(s); if (s.length < 8 || b.w < 30 || b.h < 22) return false; return Math.hypot(s[0][0] - s[s.length - 1][0], s[0][1] - s[s.length - 1][1]) < .45 * Math.max(b.w, b.h) && plen(s) > 2.0 * Math.max(b.w, b.h); }
 function inPoly(x, y, P) { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, yi] = P[i], [xj, yj] = P[j]; if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; }
 export function isStraight(s) { const ch = Math.hypot(s[s.length - 1][0] - s[0][0], s[s.length - 1][1] - s[0][1]); return ch > 280 && plen(s) / ch < 1.12; }
-export function isScribble(s) { let rev = 0, dir = 0, ext = s[0][0]; for (const [x] of s) { const d = Math.sign(x - ext); if (Math.abs(x - ext) >= 10) { if (dir && d !== dir) rev++; dir = d; ext = x; } else if ((dir > 0 && x > ext) || (dir < 0 && x < ext)) ext = x; } return rev >= 4; }
-export function isFlat(s) { const b = sbox(s); return b.w > 36 && b.h < b.w * .22 && plen(s) < b.w * 1.25; }
+// back-and-forth along x or along y; a small scratch counts (5 px turns), but it has to be dense:
+// a long path packed into a small box (measured on his own digits: none passes both tests). stroke() also erases only when it
+// lands on ink, so a scribble shape drawn on empty board stays as writing.
+function reversals(s, ax) { let rev = 0, dir = 0, ext = s[0][ax]; for (const p of s) { const v = p[ax], d = Math.sign(v - ext); if (Math.abs(v - ext) >= 5) { if (dir && d !== dir) rev++; dir = d; ext = v; } else if ((dir > 0 && v > ext) || (dir < 0 && v < ext)) ext = v; } return rev; }
+export function isScribble(s) { const b = sbox(s); if (s.length < 6) return false; const r = Math.max(reversals(s, 0), reversals(s, 1)), d = plen(s) / Math.max(b.w, b.h, 1); return (r >= 4 && d > 3.5) || (r >= 6 && d > 2.2); }
+/** The ink a scribble rubs out: strokes with a point inside the scribble's box (a little grown). */
+export function scribbled(ink, st) { const b = sbox(st), m = 6; return ink.filter((k) => !k.loop && k.p.some(([x, y]) => x >= b.x0 - m && x <= b.x1 + m && y >= b.y0 - m && y <= b.y1 + m)); }
+export function isFlat(s) { const b = sbox(s); return b.w > 30 && b.h < b.w * .3 && plen(s) < b.w * 1.4; }
 // the written answer that sits on a line: ink just above it, grown upward while the ink keeps touching
 export function above(ink, x0, x1, y) {
   const pool = ink.filter((k) => !k.loop && !k.line);
   const ov = (b, l, r) => Math.min(b.x1, r) - Math.max(b.x0, l) > Math.min(b.w, r - l) * .3;
-  const got = pool.filter((k) => { const b = sbox(k.p); return ov(b, x0 - 12, x1 + 12) && b.y1 <= y + 8 && b.y1 > y - 60; });
+  const got = pool.filter((k) => { const b = sbox(k.p); return ov(b, x0 - 16, x1 + 16) && b.y1 <= y + 14 && b.y1 > y - 90; });
   if (!got.length) return [];
   let grew = true;
   while (grew) {
     grew = false; const u = box(got.map((k) => k.p));
-    pool.forEach((k) => { if (got.includes(k)) return; const b = sbox(k.p); if (b.y1 <= y + 8 && ov(b, u.x0 - 10, u.x1 + 10) && b.y1 > u.y0 - 28) { got.push(k); grew = true; } });
+    pool.forEach((k) => { if (got.includes(k)) return; const b = sbox(k.p); if (b.y1 <= y + 14 && ov(b, u.x0 - 14, u.x1 + 14) && b.y1 > u.y0 - 36) { got.push(k); grew = true; } });
   }
   return got;
 }
@@ -68,8 +75,8 @@ const hit = (a, b) => !(a.x1 < b.x0 || b.x1 < a.x0 || a.y1 < b.y0 || b.y1 < a.y0
 const CARD = { x0: 330, y0: 104, x1: 950, y1: 290 };
 
 /**
- * Does stroke `st` finish a double underline? Two flat strokes 4–34 px apart that overlap by
- * at least 55%, with no other ink between them, and the written answer sitting on the upper one.
+ * Does stroke `st` finish a double underline? Two flat strokes 3–46 px apart that overlap by
+ * at least 45%, with no other ink between them, and the written answer sitting on the upper one.
  * @param {{id:string,p:number[][],loop?:boolean}[]} ink what is on the board now (not including st)
  * @param {number[][]} st the stroke just drawn
  * @returns {{ twin: Object, ans: Object[] } | null}
@@ -77,7 +84,7 @@ const CARD = { x0: 330, y0: 104, x1: 950, y1: 290 };
 export function findDouble(ink, st) {
   if (!isFlat(st)) return null;
   const nb = sbox(st), ny = (nb.y0 + nb.y1) / 2;
-  const twin = [...ink].reverse().find((k) => { if (k.loop || !isFlat(k.p)) return false; const b = sbox(k.p), y = (b.y0 + b.y1) / 2; const o = Math.min(b.x1, nb.x1) - Math.max(b.x0, nb.x0); return Math.abs(y - ny) > 4 && Math.abs(y - ny) < 34 && o > Math.min(b.w, nb.w) * .55; });
+  const twin = [...ink].reverse().find((k) => { if (k.loop || !isFlat(k.p)) return false; const b = sbox(k.p), y = (b.y0 + b.y1) / 2; const o = Math.min(b.x1, nb.x1) - Math.max(b.x0, nb.x0); return Math.abs(y - ny) > 3 && Math.abs(y - ny) < 46 && o > Math.min(b.w, nb.w) * .45; });
   if (!twin) return null;
   const tb = sbox(twin.p), top = Math.min((tb.y0 + tb.y1) / 2, ny);
   const between = ink.some((k) => { if (k === twin || k.loop) return false; const b = sbox(k.p), c = (b.y0 + b.y1) / 2; return c > top + 2 && c < Math.max((tb.y0 + tb.y1) / 2, ny) - 2 && b.x1 > Math.min(tb.x0, nb.x0) && b.x0 < Math.max(tb.x1, nb.x1); });
@@ -226,10 +233,13 @@ export function createDrills(deps) {
     }
     if (S.phase === 'ready') start();
     if (isScribble(st)) {
-      const b = sbox(st);
-      S.ink = S.ink.filter((k) => !hit(sbox(k.p), b));
-      S.tags = S.tags.filter((t) => S.ink.some((k) => k.id === t.loop));
-      renderInk(); renderTags(); return;
+      const gone = scribbled(S.ink, st);
+      if (gone.length) {
+        // rubbing out means rewriting: the submit marks and their tags go too
+        S.ink = S.ink.filter((k) => !gone.includes(k) && !k.loop);
+        S.tags = [];
+        renderInk(); renderTags(); return;
+      }
     }
     if (isSkip(st, cardRect())) { finish('skipped', ''); return; }
     const id = Math.random().toString(36).slice(2);
@@ -263,6 +273,7 @@ export function createDrills(deps) {
   function local(e) { const r = ui.stage.getBoundingClientRect(); return [(e.clientX - r.left) * 1280 / r.width, (e.clientY - r.top) * 800 / r.height]; }
   function onDown(e) {
     e.stopPropagation();
+    if (!(e.target.closest && e.target.closest('[data-ui]'))) e.preventDefault();   // no mouse events after it, no text selection
     if (!e.isPrimary || (e.button != null && e.button > 0)) return;
     if (e.target.closest && e.target.closest('[data-ui]')) return;
     try { ui.root.setPointerCapture(e.pointerId); } catch { /* fine */ }
@@ -312,6 +323,9 @@ export function createDrills(deps) {
     root.addEventListener('pointerup', onUp);
     root.addEventListener('pointercancel', onUp);
     root.addEventListener('contextmenu', (e) => e.preventDefault());
+    // the pen also fires mouse and touch events; none of them may reach the board underneath
+    for (const t of ['mousedown', 'mousemove', 'mouseup', 'touchstart', 'touchmove', 'touchend', 'dblclick', 'wheel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave']) root.addEventListener(t, (e) => e.stopPropagation(), { passive: true });
+    for (const t of ['pointermove', 'pointerup', 'pointercancel']) root.addEventListener(t, (e) => e.stopPropagation());
     // The sketch has brand, clock and round count in its bars; the brand pill leads to the Pause menu.
     window.addEventListener('resize', fit);
     window.addEventListener('keydown', onKey, true);
@@ -322,7 +336,7 @@ export function createDrills(deps) {
     ui.stage.style.transform = `translate(${(window.innerWidth - 1280 * s) / 2}px,${(window.innerHeight - 800 * s) / 2}px) scale(${s})`;
   }
   function onKey(e) {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (ui && ui.how) closeHow(); else close(); return; }
     e.stopPropagation();                         // the hidden board gets no shortcuts while the drills are open
   }
 
@@ -400,8 +414,11 @@ export function createDrills(deps) {
     const foot = H('div', `margin-top:16px;font:500 16px ${FONT};color:#8A6A52`); foot.textContent = 'Tap anywhere to close.';
     sheet.append(foot);
     veil.append(sheet);
-    veil.addEventListener('pointerdown', (e) => { e.stopPropagation(); veil.remove(); S && (S.how = false); });
-    S.how = true; ui.stage.append(veil);
+    veil.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); closeHow(); });
+    closeHow(); ui.how = veil; ui.stage.append(veil);
+  }
+  function closeHow() {
+    if (ui && ui.how) { ui.how.remove(); ui.how = null; }
   }
   function showGhost(it, ok) {
     const g = H('div', cardCss + 'box-shadow:0 3px 0 #4A2E1E;pointer-events:none;z-index:3');

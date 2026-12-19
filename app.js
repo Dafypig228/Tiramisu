@@ -1911,7 +1911,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
       laserTrail.push({ x: pt.x, y: pt.y, t: Date.now() });
       renderBoard(); return;
     }
-    if (holdStart && Math.hypot(e.clientX - holdStart.x, e.clientY - holdStart.y) > 9) clearHold();
+    holdMove(e);
     if (!pState) return;
     if (pState.mode === 'textTap') {
       // dragging in text mode moves the board instead
@@ -2184,7 +2184,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
 
   // Picker: press and hold on the board (or the 😀 button)
   const picker = document.getElementById('reactPicker');
-  let pickerAt = null, holdTimer = null, holdStart = null;
+  let pickerAt = null, holdTimer = null, holdStart = null, holdLast = null, holdPath = 0;
   function openPicker(sx, sy) {
     pickerAt = screenToWorld(sx, sy);
     picker.classList.add('show');
@@ -2212,19 +2212,45 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
     if (picker.classList.contains('show') && !picker.contains(e.target) && e.target.id !== 'reactBtn') closePicker();
     if (pinMenu.classList.contains('show') && !pinMenu.contains(e.target)) pinMenu.classList.remove('show');
   }, true);
-  function clearHold() { clearTimeout(holdTimer); holdTimer = null; holdStart = null; }
+  function clearHold() { clearTimeout(holdTimer); holdTimer = null; holdStart = null; holdLast = null; holdPath = 0; }
+  /*
+   * Press and hold = the picker. It used to open whenever the pen stayed within 9 px of where it
+   * went down for 550 ms, and small or slow writing does exactly that: a dot, a small 0, a pause
+   * at the start of a stroke. A hold now has to be a real hold:
+   *   - still: the pen's path since it went down stays under HOLD_PATH px, not just its distance
+   *     from the start. The path is counted in steps of HOLD_STEP px, so a resting pen's 1-3 px
+   *     wobble adds nothing however long it rests, and any written mark (a dot, a small 0) adds fast;
+   *   - long enough: 550 ms for mouse and finger, 700 ms for a pen (a pen rests while he thinks);
+   *   - on empty board: not on ink, not on the question card.
+   */
+  const HOLD_PATH = 8, HOLD_MOVE = 9, HOLD_STEP = 3.5;
+  function holdMove(e) {
+    if (!holdStart) return;
+    const p = { x: e.clientX, y: e.clientY }, d = holdLast ? Math.hypot(p.x - holdLast.x, p.y - holdLast.y) : 0;
+    if (d >= HOLD_STEP) { holdPath += d; holdLast = p; }
+    if (holdPath > HOLD_PATH || Math.hypot(p.x - holdStart.x, p.y - holdStart.y) > HOLD_MOVE) clearHold();
+  }
+  function holdOnEmpty(h) {
+    // by geometry: the question card lets the pen through (pointer-events), so elementFromPoint misses it
+    for (const el of document.querySelectorAll('.s1-card, .board-widget')) {
+      const r = el.getBoundingClientRect();
+      if (r.width && h.x >= r.left && h.x <= r.right && h.y >= r.top && h.y <= r.bottom) return false;
+    }
+    const dot = pState && pState.obj;   // the dot this press already started is not "ink under it"
+    return !hitTest(screenToWorld(h.x, h.y), (o) => o !== dot);
+  }
   function armHold(e) {
     clearHold();
     // Select: holding still starts a move. Laser/eraser: holding still is normal use, not a reaction.
     if (tool === 'select' || tool === 'laser' || tool === 'eraser' || settings.holdReact === false) return;
-    holdStart = { x: e.clientX, y: e.clientY };
+    holdStart = { x: e.clientX, y: e.clientY }; holdLast = holdStart; holdPath = 0;
     holdTimer = setTimeout(() => {
       const h = holdStart; clearHold();
-      if (!h) return;
+      if (!h || !holdOnEmpty(h)) return;
       if (pState && (pState.mode === 'stroke' || pState.mode === 'shape')) cancelActiveStroke(); // drop the dot
       pState = null; laserActive = false;
       openPicker(h.x, h.y);
-    }, 550);
+    }, e.pointerType === 'pen' ? 700 : 550);
   }
 
   // "I'm lost here" pins: stay on the board until someone taps ✓ Explained

@@ -203,6 +203,15 @@ export function createSolveMath(deps) {
     });
     return out;
   }
+  /** The option a tap lands in: the stroke is a dot (its box under `tol`), and its middle is inside the option's box. */
+  function tapOn(pts, rects, tol) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    if (x1 - x0 > tol || y1 - y0 > tol) return null;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const r = rects.find((rc) => cx >= rc.x && cx <= rc.x + rc.w && cy >= rc.y && cy <= rc.y + rc.h);
+    return r ? r.l : null;
+  }
   function place() {
     const w = S ? cardWidth(fs, isStack(), !!S.q.photo) : 560;
     root.style.width = w + 'px';
@@ -673,9 +682,13 @@ export function createSolveMath(deps) {
      * @returns {'drop'|null} 'drop' = it was the stroke that brought an option back; remove it
      */
     onStroke(obj) {
-      if (!S || S.grid || (S.run && S.run.locked) || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || obj.points.length < 4) return null;
+      if (!S || S.grid || (S.run && S.run.locked) || !obj || obj.type !== 'stroke' || !Array.isArray(obj.points) || !obj.points.length) return null;
       const rects = optRects();
       if (!touchesArea(obj.points, areaOf(rects))) return null;
+      // a tap anywhere on an option (its text, its empty space, not only the letter) picks it; the dot goes
+      const tap = tapOn(obj.points, rects, 12 / (deps.cam.z || 1));
+      if (tap) { choose(tap); return 'drop'; }
+      if (obj.points.length < 4) return null;
       const hit = classify(obj.points, rects, { minLen: 28 / (deps.cam.z || 1) });
       if (!hit) return null;
       if (hit.kind === 'circle') { choose(hit.l); return null; }
