@@ -38,7 +38,16 @@ export const ROUNDS_PER_DAY = 3;
 /** 'round 2 of 3', then 'round 4 · extra' past the day's three. */
 export const roundLabel = (r) => r <= ROUNDS_PER_DAY ? 'round ' + r + ' of ' + ROUNDS_PER_DAY : 'round ' + r + ' \u00b7 extra';
 export const HINT_UNTIL = 2;                  // the gesture row goes after this many submitted answers
-const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers', LEVELS_KEY = 'tira.drillLevels', SKILL_KEY = 'tira.drillSkill';
+const DAY_KEY = 'tira.drillDay', STATS_KEY = 'tira.drillStats', ANSWERS_KEY = 'tira.drillAnswers', LEVELS_KEY = 'tira.drillLevels', SKILL_KEY = 'tira.drillSkill', PEN_KEY = 'tira.drillPen', GUIDE_KEY = 'tira.drillGuide';
+/** The skill menu's sections (NUET spec order: number, algebra, geometry, data). */
+const GROUPS = [
+  ['Number', ['Arithmetic', 'Fractions', 'Percent', 'Ratio', 'Units', 'Standard form', 'Surds', 'Powers']],
+  ['Algebra', ['Equations', 'Expanding', 'Factoring', 'Simultaneous', 'Sequences']],
+  ['Geometry and trig', ['Angles', 'Pythagoras', 'Area and volume', 'Trig']],
+  ['Data', ['Probability']],
+];
+/** Pen sizes: thin, normal, thick. */
+const PENS = [2.4, 3.4, 5.2];
 /** A learning round (a new level, no clock) is this many cards, or ends early when the level's clock starts. */
 export const LEARN_CARDS = 8;
 /** How long a skipped card shows its worked solution before the next card comes. */
@@ -141,10 +150,10 @@ const writeJson = (st, k, v) => { try { st.setItem(k, JSON.stringify(v)); } catc
 
 const HINT_ICON = (inner, extra = '') => `<svg aria-hidden="true" width="34" height="24" viewBox="0 0 34 24" fill="none" stroke="#3D6BE0" stroke-width="2.4" stroke-linecap="round" ${extra}>${inner}</svg>`;
 const HINTS = [
-  [HINT_ICON('<path d="M6 16c4-10 8-10 10 0s6 8 12-6"></path>'), 'write anywhere'],
-  [HINT_ICON('<path d="M9 9h16" stroke-width="2"></path><path d="M4 16h26M4 21h26"></path>'), 'underline the answer twice (or circle it)'],
-  [HINT_ICON('<rect x="5" y="4" width="20" height="16" rx="3" stroke="#4A2E1E" stroke-width="2"></rect><path d="M1 20L31 5"></path>'), 'line through the card = skip'],
-  [HINT_ICON('<path d="M4 16l6-9 4 10 5-11 4 10 6-9"></path>'), 'scribble = erase'],
+  [HINT_ICON('<path d="M6 16c4-10 8-10 10 0s6 8 12-6"></path>'), '<b>1.</b> write the answer anywhere below'],
+  [HINT_ICON('<path d="M9 9h16" stroke-width="2"></path><path d="M4 16h26M4 21h26"></path>'), '<b>2.</b> underline it twice, or circle it'],
+  [HINT_ICON('<path d="M4 16l6-9 4 10 5-11 4 10 6-9"></path>'), 'wrong? scribble it out or use the eraser'],
+  [HINT_ICON('<rect x="5" y="4" width="20" height="16" rx="3" stroke="#4A2E1E" stroke-width="2"></rect><path d="M1 20L31 5"></path>'), 'line across the card = skip'],
 ];
 const BAR = 'position:absolute;top:16px;display:flex;align-items:center;gap:6px;height:52px;box-sizing:border-box;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;box-shadow:0 3px 0 #4A2E1E,0 12px 24px -14px rgba(74,46,30,.45),inset 0 2px 0 #fff;';
 
@@ -170,7 +179,7 @@ export function createDrills(deps) {
       phase: 'ready', cur: null, skill: SKILL_NAMES[0], round: n + 1, doneToday: n,
       done: [], backs: [], t0: 0, now: 0, itemT0: 0, ink: [], tags: [], drawing: null, pending: false,
       answers: readJson(storage, ANSWERS_KEY, 0) | 0, stats: readJson(storage, STATS_KEY, {}), timers: [], iv: 0, ck: 0,
-      prog: readJson(storage, LEVELS_KEY, {}), chosen: readJson(storage, SKILL_KEY, null), mode: 'timed', levels: null, events: [], shown: 0, how: false, undo: [], redo: [],
+      prog: readJson(storage, LEVELS_KEY, {}), chosen: readJson(storage, SKILL_KEY, null), pen: Math.min(2, Math.max(0, readJson(storage, PEN_KEY, 1) | 0)), erase: false, guide: readJson(storage, GUIDE_KEY, true) !== false, menu: false, mode: 'timed', levels: null, events: [], shown: 0, how: false, undo: [], redo: [],
     };
   }
   const later = (fn, ms) => { const t = setTimeout(() => { if (S) fn(); }, ms); S.timers.push(t); };
@@ -246,6 +255,7 @@ export function createDrills(deps) {
     if (S.phase === 'end') {
       setupRound(S.round + 1); start(); renderAll(true); return;
     }
+    if (S.erase) { eraseAlong(st); return; }
     if (S.phase === 'ready') start();
     // scribble erase: the board's own rules (desk/ink.js: what counts as a scratch, and what it hits)
     const sb = scratchBox(st), sw = sb ? null : sweepBox(pts(st), 3.4, 1);
@@ -270,9 +280,27 @@ export function createDrills(deps) {
     const inside = findInLoop(S.ink, st);
     if (inside.length) { answerFrom(inside, { id, p: st, loop: true }, S.ink, sbox(st)); return; }
     snap();
-    S.ink = [...S.ink, { id, p: st }];
+    S.ink = [...S.ink, { id, p: st, w: PENS[S.pen] }];
     renderInk();
   }
+  /* ---------- tools: the eraser (rubs out whatever it touches), clear, pen size ---------- */
+  function eraseAlong(st) {
+    const r = 9;
+    const near = (k) => k.p.some(([x, y]) => st.some(([a, b]) => Math.abs(a - x) < r && Math.abs(b - y) < r));
+    const gone = S.ink.filter((k) => !k.loop && near(k));
+    if (!gone.length) return;
+    snap();
+    S.ink = S.ink.filter((k) => !gone.includes(k) && !k.loop);
+    S.tags = [];
+    renderInk(); renderTags();
+  }
+  function clearInk() {
+    if (!S || S.pending || !S.ink.length) return;
+    snap(); S.ink = []; S.tags = []; renderInk(); renderTags();
+  }
+  function setPen(i) { S.pen = i; S.erase = false; writeJson(storage, PEN_KEY, i); ui.live.setAttribute('stroke-width', String(PENS[i])); ui.live.setAttribute('stroke', '#3D6BE0'); renderTools(); }
+  function setErase(on) { S.erase = on; ui.live.setAttribute('stroke', on ? 'rgba(74,46,30,.35)' : '#3D6BE0'); ui.live.setAttribute('stroke-width', on ? '18' : String(PENS[S.pen])); renderTools(); }
+  function setGuide(on) { S.guide = on; writeJson(storage, GUIDE_KEY, on); renderTools(); renderHint(); }
   /* ---------- undo / redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y): the ink and its tags on this card ---------- */
   function snap() { S.undo.push({ ink: S.ink, tags: S.tags }); if (S.undo.length > 60) S.undo.shift(); S.redo = []; }
   function undoInk(back) {
@@ -330,26 +358,28 @@ export function createDrills(deps) {
     root.className = 'dr-root'; root.setAttribute('role', 'dialog'); root.setAttribute('aria-label', 'Drills'); root.tabIndex = -1;
     const outer = H('div', 'position:absolute;left:0;top:0;transform-origin:0 0');
     const stage = H('div', 'position:absolute;width:1280px;height:800px');
-    const pile = H('div', 'position:absolute;left:40px;top:560px;width:230px;height:160px;pointer-events:none');
+    const pile = H('div', 'position:absolute;left:1010px;top:560px;width:230px;height:160px;pointer-events:none');
     const cardBox = H('div', '');
     const ghost = H('div', '');
-    const hint = H('div', 'position:absolute;left:190px;width:900px;justify-content:center;gap:30px;white-space:nowrap;pointer-events:none;font:500 17px ' + FONT + ';color:#6E5A4C');
+    const hint = H('div', 'position:absolute;left:330px;width:620px;display:grid;grid-template-columns:1fr 1fr;gap:8px 18px;white-space:nowrap;pointer-events:none;font:500 16px ' + FONT + ';color:#6E5A4C');
     const svg = document.createElementNS(SVGNS, 'svg');
     svg.setAttribute('width', '1280'); svg.setAttribute('height', '800'); svg.setAttribute('viewBox', '0 0 1280 800'); svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('fill', 'none'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
     svg.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;overflow:visible';
     const inkG = document.createElementNS(SVGNS, 'g'); inkG.style.transition = 'opacity .22s';
-    const live = document.createElementNS(SVGNS, 'path'); live.setAttribute('stroke', '#3D6BE0'); live.setAttribute('stroke-width', '3.4');
+    const live = document.createElementNS(SVGNS, 'path'); live.setAttribute('stroke', '#3D6BE0'); live.setAttribute('stroke-width', String(PENS[S.pen]));
     svg.append(inkG, live);
     const tags = H('div', '');
     const end = H('div', '');
     const left = H('div', BAR + 'left:16px;padding:3px 12px 3px 6px'); left.dataset.ui = '1';
     const right = H('div', BAR + 'right:16px;padding:3px 10px 3px 4px'); right.dataset.ui = '1';
-    const skills = H('div', 'position:absolute;left:140px;width:1000px;justify-content:center');
-    stage.append(pile, cardBox, ghost, hint, svg, tags, end, skills);
+    const tools = H('div', 'position:absolute;left:34px;top:150px;display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 6px;box-sizing:border-box;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;box-shadow:0 3px 0 #4A2E1E,0 12px 24px -14px rgba(74,46,30,.45),inset 0 2px 0 #fff');
+    tools.dataset.ui = '1';
+    const menuLayer = H('div', '');
+    stage.append(pile, cardBox, ghost, hint, svg, tags, end, tools, menuLayer);
     outer.append(stage, left, right);
     root.append(outer);
-    ui = { root, outer, stage, pile, cardBox, ghost, hint, skills, inkG, live, tags, end, left, right, card: null, pace: null, clock: null, clockWrap: null, rightTxt: null };
+    ui = { root, outer, stage, pile, cardBox, ghost, hint, tools, menuLayer, inkG, live, tags, end, left, right, card: null, pace: null, clock: null, clockWrap: null, rightTxt: null };
     root.addEventListener('pointerdown', onDown);
     root.addEventListener('pointermove', onMove);
     root.addEventListener('pointerup', onUp);
@@ -371,7 +401,8 @@ export function createDrills(deps) {
     Object.assign(ui.stage.style, { left: (W - 1280) / 2 + 'px', top: (Hh - 800) / 2 + 'px' });
   }
   function onKey(e) {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (ui && ui.how) closeHow(); else close(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (ui && ui.how) closeHow(); else if (S && S.menu) closeMenu(); else close(); return; }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'e' || e.key === 'E')) { e.preventDefault(); e.stopPropagation(); setErase(!S.erase); return; }
     const k = e.key.toLowerCase();
     if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); e.stopPropagation(); undoInk(k === 'z' && !e.shiftKey); return; }
     e.stopPropagation();                         // the hidden board gets no shortcuts while the drills are open
@@ -380,7 +411,7 @@ export function createDrills(deps) {
   function renderAll(card) {
     if (!S || !ui) return;
     if (card) renderCard();
-    renderTop(); renderPile(); renderSkills(); renderHint(); renderInk(); renderTags(); renderEnd();
+    renderTop(); renderPile(); renderTools(); renderHint(); renderInk(); renderTags(); renderEnd(); renderMenu();
   }
   const cardCss = 'position:absolute;left:330px;top:104px;width:620px;box-sizing:border-box;padding:18px 22px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;';
   function chip(text, size = 15) { const c = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:8px;background:#EBC27A;font:600 ${size}px ${FONT}`); c.textContent = text; return c; }
@@ -400,12 +431,18 @@ export function createDrills(deps) {
     card.className = 'dr-card'; card.dataset.role = 'card';
     const note = H('span', `font:500 15px ${FONT};color:#8A6A52`); note.textContent = S.done.some((d) => d.q === it.q && !d.ok) ? 'back again' : '';
     const q = H('div', `margin-top:14px;font:500 26px ${FONT};line-height:1.4`); q.append(rich(it.q));
-    const head = H('div', 'display:flex;align-items:center;gap:10px', chip(levelName(it.lvl) + ' \u00b7 ' + (S.done.length + 1)), note);
+    const head = H('div', 'display:flex;align-items:center;gap:10px', skillButton(levelName(it.lvl) + ' \u00b7 ' + (S.done.length + 1)), note);
     if (S.mode === 'learn') head.append(H('span', 'flex:1'), howChip());
     card.append(head, q);
     if (S.mode === 'learn') {
       S.shown = shownLines(S.prog, S.skill, it);
       if (S.shown > 0) card.append(workLines(it, S.shown, S.shown < it.w.length));
+      // what to do with this card, in words: a learning card shows part of the answer
+      const todo = H('div', `margin-top:12px;font:600 18px ${FONT};color:#7A4B32`);
+      todo.textContent = S.shown >= it.w.length ? 'Copy the answer below the card, then underline it twice.'
+        : S.shown > 0 ? 'Finish it below the card: write the answer, then underline it twice.'
+        : 'Write the answer below the card, then underline it twice.';
+      card.append(todo);
       ui.pace = null;
     } else {
       const pace = H('div', 'height:100%;width:0;border-radius:4px;background:#EBC27A');
@@ -427,32 +464,89 @@ export function createDrills(deps) {
   }
   // the "how?" chip sits where the pen already is (on the card, or under the end screen's title), never
   // in a far corner: with a pen, the trip to the screen's edge is the slow part
-  /* ---------- picking the skill: a row of chips under the card before a round starts, and on the end screen ---------- */
+  /* ---------- picking the skill: the chip on the card opens a menu of every skill, grouped, with its progress ---------- */
   function pickSkill(k) {
-    if (!S || S.phase === 'run') return;
-    S.chosen = k; writeJson(storage, SKILL_KEY, k);
-    setupRound(S.phase === 'end' ? S.round + 1 : S.round);
+    if (!S) return;
+    S.chosen = k; writeJson(storage, SKILL_KEY, k); S.menu = false;
+    setupRound(S.phase === 'end' ? S.round + 1 : S.round);   // a round in progress is dropped: nothing of it was logged as missed
     renderAll(true);
   }
-  function skillRow() {
-    const row = H('div', 'display:flex;flex-wrap:wrap;justify-content:center;gap:8px;pointer-events:auto');
-    row.dataset.ui = '1';
-    for (const k of ['Mix', ...SKILL_NAMES]) {
-      const on = k === 'Mix' ? !SKILL_NAMES.includes(S.chosen) : S.chosen === k;
-      const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;height:34px;display:inline-flex;align-items:center;padding:0 14px;border:2px solid #4A2E1E;border-radius:10px;background:${on ? '#EBC27A' : '#FFF9F0'};box-shadow:0 2px 0 #4A2E1E;font:600 16px ${FONT};white-space:nowrap`);
-      b.type = 'button'; b.textContent = k; b.dataset.ui = '1';
-      b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); pickSkill(k === 'Mix' ? null : k); });
-      row.append(b);
+  function skillButton(text) {
+    const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;pointer-events:auto;display:inline-flex;align-items:center;gap:6px;padding:2px 8px 2px 10px;border:2px solid #4A2E1E;border-radius:8px;background:#EBC27A;box-shadow:0 2px 0 #4A2E1E;font:600 15px ${FONT};white-space:nowrap`);
+    b.type = 'button'; b.dataset.ui = '1'; b.title = 'Choose what to drill';
+    b.append(text, svgHtml('<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#4A2E1E" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5L6 8l3.5-3.5"></path></svg>'));
+    b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); S.menu = !S.menu; renderMenu(); });
+    return b;
+  }
+  function closeMenu() { if (S) { S.menu = false; renderMenu(); } }
+  /** Four small marks for a skill's levels: empty = not open yet, half = open (learning), full = timed. */
+  function pips(skill) {
+    const p = S.prog[skill], n = SKILLS[skill].levels.length, row = H('span', 'display:inline-flex;gap:3px');
+    for (let i = 0; i < n; i++) {
+      const L = p && i < p.open ? p.L[i] : null;
+      row.append(H('span', `width:9px;height:9px;border-radius:3px;border:1.6px solid #4A2E1E;box-sizing:border-box;background:${!L ? 'transparent' : L.timed ? '#4A2E1E' : '#EBC27A'}`));
     }
     return row;
   }
-  function renderSkills() {
-    ui.skills.replaceChildren();
-    const on = S.phase === 'ready' && S.done.length === 0;
-    ui.skills.style.display = on ? 'flex' : 'none';
-    if (!on) return;
-    ui.skills.style.top = (cardRect().y1 + 18) + 'px';
-    ui.skills.append(skillRow());
+  function renderMenu() {
+    ui.menuLayer.replaceChildren();
+    if (!S.menu) return;
+    const veil = H('div', 'position:absolute;inset:-400px -800px;z-index:18'); veil.dataset.ui = '1';
+    veil.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); closeMenu(); });
+    const top = S.phase === 'end' ? 150 : CARD.y0 + 50;
+    const panel = H('div', `position:absolute;left:170px;top:${top}px;z-index:19;width:940px;max-height:${790 - top}px;overflow:auto;box-sizing:border-box;padding:14px 16px 12px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:18px;box-shadow:0 3px 0 #4A2E1E,0 24px 40px -18px rgba(74,46,30,.6),inset 0 2px 0 #fff`);
+    panel.dataset.ui = '1'; panel.className = 'dr-in';
+    const row = (label, sub, on, pick, extra) => {
+      const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:10px;min-height:38px;padding:3px 10px;border-radius:10px;border:2px solid ${on ? '#4A2E1E' : 'transparent'};background:${on ? '#F6E6D0' : 'transparent'};font:600 17px ${FONT}`);
+      b.type = 'button'; b.dataset.ui = '1';
+      const name = H('span', 'flex:1;display:flex;flex-direction:column;line-height:1.15'); name.append(label);
+      if (sub) { const t = H('span', `font:500 13px ${FONT};color:#8A6A52`); t.textContent = sub; name.append(t); }
+      b.append(name); if (extra) b.append(extra);
+      b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); pick(); });
+      return b;
+    };
+    const head = H('div', `display:flex;align-items:center;gap:14px;margin-bottom:2px;font:600 20px ${FONT}`); head.append('What to drill');
+    const mix = row('Mix', 'a different skill every round', !SKILL_NAMES.includes(S.chosen), () => pickSkill(null)); mix.style.flex = '0 0 260px';
+    const hint = H('span', `flex:1;text-align:right;font:500 14px ${FONT};color:#8A6A52`); hint.textContent = 'squares = its 4 levels: yellow learning, dark timed';
+    head.append(mix, hint);
+    panel.append(head);
+    for (const [g, names] of GROUPS) {
+      const gt = H('div', `margin:8px 0 2px 10px;font:600 13px ${FONT};letter-spacing:.06em;text-transform:uppercase;color:#8A6A52`); gt.textContent = g;
+      const grid = H('div', 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:2px 6px');
+      for (const k of names.filter((n) => SKILLS[n])) {
+        const p = progressOf(S.prog, k), lv = SKILLS[k].levels[p.open - 1];
+        grid.append(row(k, 'level ' + p.open + ': ' + lv.name, S.chosen === k, () => pickSkill(k), pips(k)));
+      }
+      panel.append(gt, grid);
+    }
+    ui.menuLayer.append(veil, panel);
+  }
+  /* ---------- the tool strip, left of the writing: pen sizes, eraser, undo, redo, clear, the answering guide ---------- */
+  const TOOL_ICONS = {
+    erase: '<path d="M8 18l-4-4a2 2 0 0 1 0-3l8-8a2 2 0 0 1 3 0l5 5a2 2 0 0 1 0 3l-7 7H8z"></path><path d="M9 9l6 6"></path><path d="M13 21h8"></path>',
+    undo: '<path d="M9 14L4 9l5-5"></path><path d="M4 9h10a6 6 0 0 1 0 12h-3"></path>',
+    redo: '<path d="M15 14l5-5-5-5"></path><path d="M20 9H10a6 6 0 0 0 0 12h3"></path>',
+    clear: '<path d="M4 7h16"></path><path d="M9 7V4h6v3"></path><path d="M6 7l1 13h10l1-13"></path>',
+    guide: '<circle cx="12" cy="12" r="9"></circle><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.5v.7"></path><path d="M12 17.5v.1"></path>',
+  };
+  function renderTools() {
+    if (!ui) return;
+    ui.tools.replaceChildren();
+    const btn = (title, inner, on, fn) => {
+      const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:12px;border:2px solid ${on ? '#4A2E1E' : 'transparent'};background:${on ? '#EBC27A' : 'transparent'}`);
+      b.type = 'button'; b.title = title; b.dataset.ui = '1'; b.setAttribute('aria-label', title); b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.append(inner);
+      b.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); fn(); });
+      return b;
+    };
+    const icon = (d) => svgHtml(`<svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#4A2E1E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`);
+    PENS.forEach((w, i) => ui.tools.append(btn(['Thin pen', 'Pen', 'Thick pen'][i], svgHtml(`<span style="width:${[7, 11, 16][i]}px;height:${[7, 11, 16][i]}px;border-radius:50%;background:#3D6BE0"></span>`), !S.erase && S.pen === i, () => setPen(i))));
+    const sep = () => H('span', 'width:26px;height:2px;border-radius:2px;background:#F1DFC8;margin:2px 0');
+    ui.tools.append(sep(), btn('Eraser (E)', icon(TOOL_ICONS.erase), S.erase, () => setErase(!S.erase)),
+      btn('Undo (Ctrl+Z)', icon(TOOL_ICONS.undo), false, () => undoInk(true)),
+      btn('Redo (Ctrl+Y)', icon(TOOL_ICONS.redo), false, () => undoInk(false)),
+      btn('Clear the board', icon(TOOL_ICONS.clear), false, clearInk),
+      sep(), btn(S.guide ? 'Hide how to answer' : 'Show how to answer', icon(TOOL_ICONS.guide), S.guide, () => setGuide(!S.guide)));
   }
   function howChip() {
     const b = H('button', `all:unset;box-sizing:border-box;cursor:pointer;pointer-events:auto;height:34px;display:inline-flex;align-items:center;padding:0 14px;border:2px solid #4A2E1E;border-radius:10px;background:#F6E6D0;box-shadow:0 2px 0 #4A2E1E;font:600 17px ${FONT};white-space:nowrap;transform:rotate(-2deg)`);
@@ -505,20 +599,20 @@ export function createDrills(deps) {
     });
   }
   function renderHint() {
-    const on = S.answers < HINT_UNTIL && S.phase !== 'end';
-    ui.hint.style.display = on ? 'flex' : 'none';
+    // how to answer: under the card until he hides it (the ? in the tool strip brings it back)
+    const on = S.guide && S.phase !== 'end';
+    ui.hint.style.display = on ? 'grid' : 'none';
     if (!on) return;
-    const cardBottom = cardRect().y1 + (ui.skills.style.display !== 'none' ? ui.skills.offsetHeight + 18 : 0);   // under the skill chips while they show
-    ui.hint.style.top = (cardBottom + 26) + 'px';
+    ui.hint.style.top = (cardRect().y1 + 18) + 'px';
     if (!ui.hint.firstChild) {
-      for (const [icon, text] of HINTS) { const s = H('span', 'display:flex;align-items:center;gap:8px'); s.append(svgHtml(icon), text); ui.hint.append(s); }
+      for (const [icon, text] of HINTS) { const s = H('span', 'display:flex;align-items:center;gap:8px'); s.append(svgHtml(icon)); const t = H('span', ''); t.innerHTML = text; s.append(t); ui.hint.append(s); }
     }
   }
   function renderInk() {
     ui.inkG.replaceChildren();
     for (const k of S.ink) {
       const p = document.createElementNS(SVGNS, 'path');
-      p.setAttribute('d', pathD(k.p)); p.setAttribute('stroke', k.loop ? '#4A2E1E' : '#3D6BE0'); p.setAttribute('stroke-width', k.loop ? '2.6' : '3.4');
+      p.setAttribute('d', pathD(k.p)); p.setAttribute('stroke', k.loop ? '#4A2E1E' : '#3D6BE0'); p.setAttribute('stroke-width', k.loop ? '2.6' : String(k.w || 3.4));
       ui.inkG.append(p);
     }
   }
@@ -531,6 +625,7 @@ export function createDrills(deps) {
       const pill = H('span', `align-self:flex-start;display:flex;align-items:center;gap:8px;padding:4px 12px;border:2px solid #4A2E1E;border-radius:12px;background:${t.ok ? '#E4F0D6' : '#FFF9F0'};box-shadow:0 2px 0 #4A2E1E;font:500 17px ${FONT};white-space:nowrap`);
       pill.append((t.ok ? 'right' : 'reads as') + ' ', b);
       w.append(pill);
+      if (!t.ok && !t.note) { const n = H('span', `font:500 15px ${FONT};color:#6E5A4C;white-space:nowrap`); n.textContent = 'not what you wrote? scribble it out, write it again'; w.append(n); }
       if (t.note) { const n = H('span', `align-self:flex-start;padding:8px 12px 6px;background:#F3D38E;border:2px solid #4A2E1E;border-radius:6px 14px 14px 14px;box-shadow:0 3px 0 #4A2E1E;transform:rotate(3deg);font:700 28px Caveat, cursive;line-height:1;white-space:nowrap`); n.textContent = t.note; w.append(n); }
       ui.tags.append(w);
     }
@@ -544,12 +639,15 @@ export function createDrills(deps) {
     brand.append(svgHtml('<span style="width:30px;height:30px;border-radius:9px;border:2px solid #4A2E1E;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;transform:rotate(-6deg);box-shadow:0 2px 0 #4A2E1E"><span style="height:8px;background:#7A4B32"></span><span style="height:9px;background:#FFF4E0;border-top:2px solid #4A2E1E;border-bottom:2px solid #4A2E1E"></span><span style="flex:1;background:#E9B977"></span></span>'), 'tiramisu');
     brand.addEventListener('click', () => { close(); if (deps.openMenu) deps.openMenu(); });
     const where = H('span', `position:relative;padding:0 8px;font:500 16px ${FONT};white-space:nowrap`);
-    where.append('NUET · drill · ' + S.skill, svgHtml('<svg aria-hidden="true" width="100%" height="8" viewBox="0 0 110 8" preserveAspectRatio="none" style="position:absolute;left:8px;bottom:-6px;width:calc(100% - 16px)" fill="none" stroke="#EBC27A" stroke-width="3" stroke-linecap="round"><path d="M2 5 Q30 1 58 4 T108 3"></path></svg>'));
+    where.append('Drills · ' + S.skill, svgHtml('<svg aria-hidden="true" width="100%" height="8" viewBox="0 0 110 8" preserveAspectRatio="none" style="position:absolute;left:8px;bottom:-6px;width:calc(100% - 16px)" fill="none" stroke="#EBC27A" stroke-width="3" stroke-linecap="round"><path d="M2 5 Q30 1 58 4 T108 3"></path></svg>'));
     const slots = H('span', 'display:flex;align-items:center;gap:4px;margin-left:6px;max-width:420px;flex-wrap:wrap');
     const sq = (bg, dashed) => { const s = H('span', `width:16px;height:16px;border:2px ${dashed ? 'dashed' : 'solid'} #4A2E1E;border-radius:5px;box-sizing:border-box;background:${bg}`); s.className = 'dr-slot'; return s; };
     S.done.forEach((d) => slots.append(sq(d.ok ? '#A8C98E' : '#FBE3DC', false)));
     if (S.phase === 'run') slots.append(sq('#FFF9F0', true));
-    ui.left.append(brand, H('span', 'width:2px;height:26px;background:#F1DFC8;border-radius:2px'), where, slots);
+    const out = H('button', `all:unset;box-sizing:border-box;cursor:pointer;height:40px;display:flex;align-items:center;gap:6px;padding:0 10px;border-radius:12px;font:600 15px ${FONT};color:#4A3426;white-space:nowrap`);
+    out.type = 'button'; out.title = 'Back to the board (Esc)'; out.append(svgHtml('<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4A2E1E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg>'), 'board');
+    out.addEventListener('click', () => close());
+    ui.left.append(brand, out, H('span', 'width:2px;height:26px;background:#F1DFC8;border-radius:2px'), where, slots);
 
     ui.right.replaceChildren();
     const wrap = H('span', `height:40px;display:flex;align-items:center;gap:7px;padding:0 12px;border-radius:13px;font:600 18px ${FONT};font-variant-numeric:tabular-nums;white-space:nowrap`);
@@ -593,20 +691,20 @@ export function createDrills(deps) {
     if (learn && !S.events.length) { const p = progressOf(S.prog, S.skill).L[lvl0]; evs.push(p.streak + ' of 5 bare cards right in a row. Five, and the clock starts.'); }
     evs.forEach((t) => { const e = H('div', `font:500 18px ${FONT};color:#4A3426`); e.className = 'dr-in'; e.textContent = t; top.append(e); });
     top.prepend(title, pill);
-    top.append(H('div', 'margin-top:4px', howChip()));
-    const pickT = H('div', `margin-top:6px;font:500 16px ${FONT};color:#6E5A4C`); pickT.textContent = 'Next round:';
-    top.append(pickT, skillRow());
-    const row = H('div', 'position:absolute;left:0;right:0;top:' + (250 + (S.events.length || learn ? 34 : 0)) + 'px;display:flex;justify-content:center;gap:26px;pointer-events:none');
+    const nextSkill = H('div', `margin-top:4px;display:flex;align-items:center;gap:10px;font:500 17px ${FONT};color:#4A3426`);
+    nextSkill.append('Next round:', skillButton(SKILL_NAMES.includes(S.chosen) ? S.chosen : 'Mix'), H('span', 'width:8px'), howChip());
+    top.append(nextSkill);
+    const row = H('div', 'position:absolute;left:0;right:0;top:' + (300 + (S.events.length || learn ? 34 : 0)) + 'px;display:flex;justify-content:center;gap:26px;pointer-events:none');
     src.forEach((c, k) => {
       const w = H('div', `position:relative;width:320px;margin-top:${[14, 0, 14][k]}px;transform:rotate(${[-3, 0, 3][k]}deg);animation-delay:${k * .06}s`); w.className = 'dr-in';
       const tag = H('span', `position:absolute;left:50%;top:-17px;transform:translateX(-50%) rotate(${[-3, 2, -2][k]}deg);z-index:2;padding:3px 12px;border:2px solid #4A2E1E;border-radius:10px;background:${c.bg};box-shadow:0 2px 0 #4A2E1E;font:600 15px ${FONT};white-space:nowrap`); tag.textContent = c.tag;
       const q = H('div', `font:500 17px ${FONT};line-height:1.35`); q.append(rich(c.d.q));
       const a = H('span', `padding:2px 10px;border:2px solid #4A2E1E;border-radius:9px;background:#E4F0D6;font:600 20px ${FONT}`); a.textContent = c.d.a;
-      const you = H('span', `font:500 15px ${FONT};color:#6E5A4C`); you.textContent = c.d.ok ? '' : c.d.w ? flat(c.d.w.join('   ')) : 'skipped';
+      const you = H('span', `font:500 15px ${FONT};color:#6E5A4C`); you.textContent = c.d.ok ? '' : c.d.w ? flat(c.d.w.join('  →  ')) : 'skipped';
       w.append(tag, H('div', 'box-sizing:border-box;padding:22px 16px 14px;background:#FFF9F0;border:2px solid #4A2E1E;border-radius:16px;box-shadow:0 3px 0 #4A2E1E,0 18px 26px -18px rgba(74,46,30,.55)', q, H('div', 'margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap', a, you)));
       row.append(w);
     });
-    const next = H('div', `position:absolute;left:0;right:0;top:520px;text-align:center;font:500 22px ${FONT};pointer-events:none`); next.className = 'dr-in';
+    const next = H('div', `position:absolute;left:0;right:0;top:570px;text-align:center;font:500 22px ${FONT};pointer-events:none`); next.className = 'dr-in';
     next.textContent = S.round < ROUNDS_PER_DAY ? 'Draw anything on the board to start round ' + (S.round + 1) + ' of ' + ROUNDS_PER_DAY + '.' : (S.round === ROUNDS_PER_DAY ? 'That was round ' + ROUNDS_PER_DAY + ' of ' + ROUNDS_PER_DAY + '. ' : '') + 'Draw anything to do another round.';
     ui.end.append(top, row, next);
   }
