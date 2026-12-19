@@ -138,6 +138,37 @@ export function scratchBox(st) {
   return null;
 }
 
+/**
+ * How many times the scratch `a` crosses the stroke `b`. A scratch over part of a long line (a
+ * fraction bar, an underline) leaves most of the line outside its box, so "60% inside" misses it;
+ * going back and forth over it crosses it again and again, which nothing else does.
+ */
+export function crossings(a, b) {
+  const bb = box([b]), ab = box([a]);
+  if (ab.x1 < bb.x0 - 4 || bb.x1 < ab.x0 - 4 || ab.y1 < bb.y0 - 4 || bb.y1 < ab.y0 - 4) return 0;
+  const cr = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  let n = 0;
+  for (let i = 1; i < a.length; i++) {
+    const p1 = a[i - 1], p2 = a[i];
+    for (let j = 1; j < b.length; j++) {
+      const q1 = b[j - 1], q2 = b[j];
+      if (Math.max(p1[0], p2[0]) < Math.min(q1[0], q2[0]) || Math.max(q1[0], q2[0]) < Math.min(p1[0], p2[0])) continue;
+      if (Math.max(p1[1], p2[1]) < Math.min(q1[1], q2[1]) || Math.max(q1[1], q2[1]) < Math.min(p1[1], p2[1])) continue;
+      const d1 = cr(q1, q2, p1), d2 = cr(q1, q2, p2), d3 = cr(p1, p2, q1), d4 = cr(p1, p2, q2);
+      if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0))) n++;
+    }
+  }
+  return n;
+}
+
+/** Does the stroke run through the scratch's box (a long line scratched along its own direction)? Its part inside is at least half the box's long side. */
+export function runsThrough(p, b) {
+  const inb = ([x, y]) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
+  let len = 0;
+  for (let i = 1; i < p.length; i++) if (inb(p[i - 1]) && inb(p[i])) len += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1]);
+  return len >= 0.5 * Math.max(b.x1 - b.x0, b.y1 - b.y0);
+}
+
 /* ---------- the screen ---------- */
 const H = (tag, css, ...kids) => {
   const el = document.createElement(tag);
@@ -274,7 +305,7 @@ export function createDrills(deps) {
     // so the pen erases here exactly as it does on the board
     const sb = scratchBox(st);
     if (sb) {
-      const gone = S.ink.filter((k) => !k.loop && mostlyInside(k.p.map(([x, y]) => ({ x, y })), sb));
+      const gone = S.ink.filter((k) => !k.loop && (mostlyInside(k.p.map(([x, y]) => ({ x, y })), sb) || crossings(st, k.p) >= 2 || runsThrough(k.p, sb)));
       if (gone.length) {
         snap();
         // rubbing out means rewriting: the submit marks and their tags go too
