@@ -4596,7 +4596,12 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
   /* ==================== P2 PAUSE MENU ==================== */
   // The menu itself is src/desk/pause.js. Here it only gets handed what it needs
   // from this file; the words call code that already exists.
-  const drills = createDrills({ storage: localStorage, openMenu: () => pause.open() });
+  const drills = createDrills({
+    storage: localStorage, openMenu: () => pause.open(),
+    // Settings opens over the drills screen; its backdrop is the board's own dialog
+    openSettings: () => { openSettings('inks'); settingsBackdrop.style.zIndex = '7100'; },
+    inkColors: () => [myColor(), ...settings.colors.filter((c) => c.toLowerCase() !== myColor().toLowerCase())],
+  });
   const pause = createPause({
     openDrills: () => drills.open(),
     questions: () => QUESTIONS,
