@@ -123,17 +123,20 @@ export function scratchBox(st) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, L = 0;
   P.forEach((p, i) => { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); if (i) L += Math.hypot(p.x - P[i - 1].x, p.y - P[i - 1].y); });
   const w = x1 - x0, h = y1 - y0, ext = Math.max(w, h);
-  if (ext < 10 || L < 3.2 * ext) return null;
+  if (ext < 10) return null;
   for (const ax of ['x', 'y']) {
-    const span = ax === 'x' ? w : h;
-    if (span < 10) continue;
+    const span = ax === 'x' ? w : h, along = span < ext;
+    // turns along the long side: the path must be dense (3.2x the size), as on the board.
+    // Turns across it (a zigzag travelling along a long line): the path is long next to the zigzag's
+    // height, not its length, so it is counted in turns instead: 6 or more, each across most of the height.
+    if (span < (along ? 8 : 10) || (!along && L < 3.2 * ext)) continue;
     let flips = 0, dir = 0, legStart = P[0][ax];
     for (let i = 1; i < P.length; i++) {
       const d = Math.sign(P[i][ax] - P[i - 1][ax]); if (!d) continue;
       if (dir && d !== dir && Math.abs(P[i - 1][ax] - legStart) > span * 0.4) { flips++; legStart = P[i - 1][ax]; }
       if (!dir || d !== dir) dir = d;
     }
-    if (flips >= 5) { const pad = 3.4 * 1.5; return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad }; }
+    if (flips >= (along ? 6 : 5) && (!along || L > 1.2 * ext)) { const pad = 3.4 * 1.5; return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad }; }
   }
   return null;
 }
