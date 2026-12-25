@@ -32,6 +32,9 @@ export const DEFAULT_SETTINGS = {
   colors: ['#2A1D16', '#D93A3A', '#1C9AA0', '#5A8F2E'],
   myColor: null,
   holdReact: true,
+  wheelKey: true,   // tool wheel: hold Q and flick
+  wheelRight: true, // tool wheel: tap the right button
+  wheelChip: true,  // tool wheel: hold the tiramisu chip
   tapUndo: true,
   scribbleErase: true,
   cursorStyle: 'arrow',
@@ -57,6 +60,7 @@ export const DEFAULT_SETTINGS = {
     desmos: 'KeyG',
     timer: 'KeyK',
     react: 'Tab',
+    wheel: 'KeyQ',
   },
 };
 

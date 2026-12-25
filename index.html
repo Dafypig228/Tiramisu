@@ -280,6 +280,7 @@
     .menu-sep { height:2px; background:#EAD8C6; margin:4px 6px; border-radius:2px; }
     #moreMenu { top:76px; right:14px; }
     .dropdown-menu { top:auto; bottom:calc(100% + 12px); left:50%; transform:translateX(-50%); background:var(--wh); border:2px solid var(--k); border-radius:20px; box-shadow:0 4px 0 var(--k); padding:8px; min-width:250px; max-height:70vh; overflow:auto; }
+    .dropdown-menu.at-pen { position:fixed; bottom:auto; transform:none; }
     .dropdown-menu button { font:500 15px Fredoka, sans-serif; padding:9px 12px; border-radius:12px; color:var(--tx); display:flex; align-items:center; gap:8px; }
     .dropdown-menu button:hover { background:var(--crm); color:var(--tx); }
     .dropdown-menu button.active { background:var(--k); color:var(--wh); }
@@ -1115,6 +1116,9 @@
         <div class="srow"><div class="stext"><span class="st">Scribble to erase</span><span class="ss">Scratch back and forth over your own ink with the pen to erase it.</span></div><div class="sctrl"><input type="checkbox" class="toggle" id="setScribbleErase" /></div></div>
         <div class="srow"><div class="stext"><span class="st">Two-finger tap to undo</span><span class="ss">Three fingers to redo. iPad and phone.</span></div><div class="sctrl"><input type="checkbox" class="toggle" id="setTapUndo" /></div></div>
         <div class="srow"><div class="stext"><span class="st">Press and hold to react</span><span class="ss">Holding still on the board opens the react picker.</span></div><div class="sctrl"><input type="checkbox" class="toggle" id="setHoldReact" /></div></div>
+        <div class="srow"><div class="stext"><span class="st">Tool wheel: hold <span id="wheelKeyName">Q</span></span><span class="ss">Flick towards a tool and let go. The key can be changed in Shortcuts.</span></div><div class="sctrl"><input type="checkbox" class="toggle" id="set_wheelKey" /></div></div>
+        <div class="srow"><div class="stext"><span class="st">Tool wheel: tap the right button</span><span class="ss">Or your pen's side button. Dragging still moves the board.</span></div><div class="sctrl"><input type="checkbox" class="toggle" id="set_wheelRight" /></div></div>
+        <div class="srow"><div class="stext"><span class="st">Tool wheel: hold the tiramisu chip</span><span class="ss">Slide onto a tool. A plain tap still opens the menu.</span></div><div class="sctrl"><input type="checkbox" class="toggle" id="set_wheelChip" /></div></div>
       </div>
       <div class="spane" data-spane="board">
         <div class="srow"><div class="stext"><span class="st">Background</span></div><div class="sctrl"><select id="setDefaultGrid" class="sel"><option value="grid-dot">Dots</option><option value="grid-square">Grid</option><option value="grid-none">Blank</option></select></div></div>

@@ -16,6 +16,7 @@ import { paintStroke, scribbleBox, scratchHits, sweepBox, sweepHits } from './sr
 import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
+import { createToolWheel } from './src/desk/tool-wheel.js';
 import { createSolveMath } from './src/desk/solve-math.js';
 import { createDrills } from './src/features/drills/drills.js';
 import { createSetRun } from './src/desk/set-run.js';
@@ -1164,6 +1165,23 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
   }, true);
 
   boardStage.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  /* ==================== TOOL WHEEL (C6) ==================== */
+  // The wheel is src/desk/tool-wheel.js. Its right-button listener goes first, before the pan's own.
+  const toolWheel = createToolWheel({
+    tool: () => tool,
+    ink: () => inkColor,
+    keyOf: (t) => keyName(settings.keybinds[t]),
+    // never mid-stroke, and never under another screen
+    canOpen: () => !pState && !rightPan && !deskState.open && !drills.isOpen() && !pause.isOpen()
+      && !document.querySelector('.modal-backdrop.show, .nuet-back.show, #keysHelp.show'),
+    moved: (p) => { lastBoardPtr = p; },
+    pick: (t, at) => { hideTip(); if (t === 'shape') openShapesAt(at); else if (t !== tool) { setTool(t); maybeTip(t); } },
+  });
+  toolWheel.setKey((e) => e.code === settings.keybinds.wheel);
+  toolWheel.onRightTap(boardStage, { on: () => settings.wheelRight !== false, pans: () => Number(settings.panButton) === 2 });
+  toolWheel.onChipHold(document.querySelector('#barTL .logo'), () => settings.wheelChip !== false);
+
   let rightPan = null;
   boardStage.addEventListener('pointerdown', (e) => {
     if (e.button === Number(settings.panButton)) {
@@ -1356,7 +1374,20 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
 
   const shapesBtn = document.getElementById('shapesBtn');
   const shapesMenu = document.getElementById('shapesMenu');
-  shapesBtn.onclick = (e) => { e.stopPropagation(); shapesMenu.classList.toggle('show'); };
+  const shapesHome = shapesMenu.parentElement;
+  shapesBtn.onclick = (e) => {
+    e.stopPropagation();
+    if (shapesMenu.parentElement !== shapesHome) { shapesMenu.classList.remove('show', 'at-pen'); shapesMenu.style.left = shapesMenu.style.top = ''; shapesHome.appendChild(shapesMenu); }
+    shapesMenu.classList.toggle('show');
+  };
+  // From the tool wheel: the same menu, but beside the pen instead of down at the toolbar.
+  function openShapesAt(p) {
+    document.body.appendChild(shapesMenu);
+    shapesMenu.classList.add('show', 'at-pen');
+    const w = shapesMenu.offsetWidth, h = shapesMenu.offsetHeight;
+    shapesMenu.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, p.x + 10)) + 'px';
+    shapesMenu.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, p.y - 30)) + 'px';
+  }
   window.addEventListener('click', () => shapesMenu.classList.remove('show'));
   shapesMenu.querySelectorAll('button[data-shape]').forEach(b => { b.onclick = () => { setTool('shape', b.dataset.shape); shapesMenu.classList.remove('show'); }; });
   shapesMenu.querySelectorAll('button[data-stamp]').forEach(b => {
@@ -1678,6 +1709,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
   function keyName(code) { return String(code || '').replace(/^Key/, '').replace(/^Digit/, ''); }
   const SV = (d, w = 18) => `<svg aria-hidden="true" width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const GI = {
+    wheel: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 3v6M12 15v6M3 12h6M15 12h6"/>',
     pen: '<path d="M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19z"/><path d="M14 7l3.5 3.5"/>', marker: '<path d="M9.5 14.5L7 20h4.5l1.5-2.5"/><path d="M9 14l8-10 4 3.2-8 10z"/>',
     eraser: '<path d="M4.5 15.5l9-9 6 6-6.5 6.5H8.5z"/><path d="M10 9.5l6 6M13 19h7"/>', select: '<path d="M5.5 12.5c-.6-4.6 3-8 7.3-8s7.2 3 7.2 6.6-3.4 6.4-7.4 6.4c-1.5 0-2.7-.3-3.6-.8"/><path d="M8.8 16.7l-2.3 3.3"/>',
     hand: '<path d="M8 12V6a1.5 1.5 0 013 0v5M11 11V4.5a1.5 1.5 0 013 0V11M14 11V6.5a1.5 1.5 0 013 0V15c0 3.5-2.6 6-6 6-2.6 0-4.3-1.3-5.4-3.4L4 14.6a1.5 1.5 0 012.6-1.5L8 15"/>',
@@ -1728,6 +1760,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
         ${gl(GESTURE_PIC.scribble, 'Scribble to erase', 'Scratch back and forth over your ink. No need to switch to the eraser.', settings.scribbleErase === false)}
         ${gl(GESTURE_PIC.snap, 'Hold still to snap', 'Draw a rough line, circle, triangle, square or any 4-sided shape and keep the pen still at the end: it turns clean. Near-right angles become exact, ends stick to nearby corners.', false)}
         ${gl(GESTURE_PIC.hold, 'Press and hold to react', 'Hold the pen still on empty board: reactions and "I’m lost here" open for the room.', settings.holdReact === false)}
+        ${gl(SV(GI.wheel), 'Tool wheel', touchUI ? 'Hold the tiramisu chip and slide onto a tool.' : `Hold ${keyName(kb.wheel)}, flick towards a tool, let go. Or tap the right button${settings.panButton === 1 ? '' : ' (dragging it still moves the board)'}.`, settings.wheelKey === false && settings.wheelRight === false && settings.wheelChip === false)}
         ${gl(GESTURE_PIC.space, 'Space + drag moves the board', `Or ${panWith}. Ctrl + scroll or pinch zooms.`, false)}
         ${gl(GESTURE_PIC.loop, 'Write over anything', 'Ink on the question and options is yours. Only letters and buttons are clickable.', false)}
         <div class="kh-math"><span>Math in text:</span><span><code>x^2</code> power</span><span><code>sqrt(3)</code> root</span><span><code>3/4</code> fraction</span><span><code>pi theta deg</code> π θ °</span><span><code>17*23=</code> Enter → answer</span></div>
@@ -1759,7 +1792,10 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
       { id: 'scribble', when: () => settings.scribbleErase !== false, title: 'Scribble to erase', text: 'Scratch back and forth over your ink. It fades as you go, so you can stop.',
         demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="d-fade" d="M8 30c8-14 16-14 24-4s14 8 24-10" stroke="#2E6FB0" stroke-width="2.4"/><path class="d-draw" style="--len:150" d="M12 38l6-26 6 26 6-26 6 26 6-26 6 26" stroke="#D93A3A" stroke-width="2.2"/></svg>' },
       { id: 'snap', title: 'Hold still to snap', text: 'Draw a rough line, circle, triangle or 4-sided shape and keep the pen still at the end. It turns clean, and nearly-right angles become exact.',
-        demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="d-rough" d="M12 38c5-9 11-20 19-29 5 8 12 18 21 29-13 2-27 1-40 0z" stroke="#2E6FB0" stroke-width="2.2"/><path class="d-clean" d="M12 38L31 9l21 29z" stroke="#2E6FB0" stroke-width="2.2"/><circle class="d-hold" cx="52" cy="38" r="5" stroke="#D93A3A" stroke-width="2"/></svg>' }
+        demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round" stroke-linejoin="round"><path class="d-rough" d="M12 38c5-9 11-20 19-29 5 8 12 18 21 29-13 2-27 1-40 0z" stroke="#2E6FB0" stroke-width="2.2"/><path class="d-clean" d="M12 38L31 9l21 29z" stroke="#2E6FB0" stroke-width="2.2"/><circle class="d-hold" cx="52" cy="38" r="5" stroke="#D93A3A" stroke-width="2"/></svg>' },
+      { id: 'wheel', when: () => (touchUI ? settings.wheelChip : settings.wheelKey) !== false, title: 'Tools where your pen is',
+        get text() { return touchUI ? 'Hold the tiramisu chip and slide onto a tool.' : `Hold ${keyName(settings.keybinds.wheel)}, flick towards a tool and let go. Tapping the right button works too.`; },
+        demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round"><circle cx="32" cy="24" r="19" fill="#4A2E1E" stroke="#EBC27A" stroke-width="3"/><g fill="#FFF9F0"><circle cx="32" cy="11" r="3.4"/><circle cx="45" cy="24" r="3.4"/><circle cx="32" cy="37" r="3.4"/><circle cx="19" cy="24" r="3.4"/></g><path class="d-draw" style="--len:14" d="M32 24h12" stroke="#EBC27A" stroke-width="2.4"/></svg>' }
     ],
     select: [{ id: 'select', title: 'Loop to select', text: 'Draw a loop around ink. Then drag it, or use Duplicate, Copy, Delete.',
       demo: '<svg width="64" height="48" viewBox="0 0 64 48" fill="none" stroke-linecap="round"><path d="M22 24c4-4 8 4 12 0s8 0 8 0" stroke="#2E6FB0" stroke-width="2.4"/><path class="d-draw" style="--len:140" d="M12 24c0-13 40-15 41 0s-40 13-41 0" stroke="#D93A3A" stroke-width="2" stroke-dasharray="4 3"/></svg>' }],
@@ -3492,7 +3528,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
   const settingsBackdrop = document.getElementById('settingsBackdrop');
   let listeningKeybind = null;
 
-  const KEY_LABELS = { cursor: 'Hand', select: 'Select', pen: 'Pen', highlighter: 'Highlighter', laser: 'Laser', eraser: 'Eraser', text: 'Text', zen: 'Zen mode', formulas: 'Formulas', desmos: 'Desmos', timer: 'Timer', react: 'Reactions' };
+  const KEY_LABELS = { cursor: 'Hand', select: 'Select', pen: 'Pen', highlighter: 'Highlighter', laser: 'Laser', eraser: 'Eraser', text: 'Text', zen: 'Zen mode', formulas: 'Formulas', desmos: 'Desmos', timer: 'Timer', react: 'Reactions', wheel: 'Tool wheel' };
   function populateSettingsUI() {
     document.getElementById('setSmartPass').checked = !!settings.smartPass;
     document.getElementById('setPanButton').value = String(settings.panButton);
@@ -3602,6 +3638,9 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
     if (e.code === settings.keybinds.react && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault(); openPicker(lastBoardPtr.x, lastBoardPtr.y); return;
     }
+    if (e.code === settings.keybinds.wheel && settings.wheelKey !== false && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault(); if (!e.repeat) toolWheel.keyDown(lastBoardPtr); return;
+    }
     if (e.code === 'Space' && !spaceHeld) { spaceHeld = true; boardCanvas.classList.remove('pass-through'); boardCanvas.style.cursor = 'grab'; return; }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
     if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') { e.preventDefault(); redo(); return; }
@@ -3623,7 +3662,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
       else if (e.code === kb.timer) document.getElementById('timerBtn').click();
     }
   });
-  window.addEventListener('keyup', (e) => { if (deskState.open) return; if (e.code === 'Space') { spaceHeld = false; setTool(tool, shapeType); } if (e.key === '?' || e.code === 'Slash') keysHelpUp(); });
+  window.addEventListener('keyup', (e) => { if (e.code === settings.keybinds.wheel) toolWheel.keyUp(); if (deskState.open) return; if (e.code === 'Space') { spaceHeld = false; setTool(tool, shapeType); } if (e.key === '?' || e.code === 'Slash') keysHelpUp(); });
 
   /* ==================== BOOT ==================== */
   window.addEventListener('DOMContentLoaded', async () => {
@@ -4155,12 +4194,15 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     renderMyColorSwatches(); renderExtraInks(); renderQuickEditor(); renderStickerSettings();
     $('setNameInput').value = myName();
     $('setHoldReact').checked = settings.holdReact !== false;
+    ['wheelKey', 'wheelRight', 'wheelChip'].forEach(k => { $('set_' + k).checked = settings[k] !== false; });
+    $('wheelKeyName').textContent = keyName(settings.keybinds.wheel);
     $('setTimerSound').checked = settings.timerSound !== false;
     $('setTapUndo').checked = settings.tapUndo !== false;
     $('setScribbleErase').checked = settings.scribbleErase !== false;
     renderCursorPicker();
   }
   $('setHoldReact').onchange = (e) => { settings.holdReact = e.target.checked; saveSettings(); };
+  ['wheelKey', 'wheelRight', 'wheelChip'].forEach(k => { $('set_' + k).onchange = (e) => { settings[k] = e.target.checked; saveSettings(); }; });
   $('setTimerSound').onchange = (e) => { settings.timerSound = e.target.checked; saveSettings(); };
   $('setTapUndo').onchange = (e) => { settings.tapUndo = e.target.checked; saveSettings(); };
   $('setScribbleErase').onchange = (e) => { settings.scribbleErase = e.target.checked; saveSettings(); };
@@ -4638,7 +4680,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     // Escape belongs to whatever is open already. Menus and popups close here;
     // anything else that is open (the other handlers close them) just blocks P2.
     claimEsc: () => {
-      if (drills.isOpen()) return true;
+      if (drills.isOpen() || toolWheel.isOpen()) return true;
       const menus = ['moreMenu', 'personMenu', 'timerPop', 'shapesMenu'].filter(id => { const m = document.getElementById(id); return m && m.classList.contains('show'); });
       if (menus.length) { closeMenus(); const sm = document.getElementById('shapesMenu'); if (sm) sm.classList.remove('show'); return true; }
       if (listeningKeybind || activeWin || selectedId || multiSel.length) return true;
