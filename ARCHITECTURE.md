@@ -13,7 +13,7 @@ This is not a feature roadmap. Which feature gets built when is decided with Adi
 3. **One move per commit.**
 4. **Map first.** Before moving code, write `MAP.md`: every function and every top-level `let`/`var` in `app.js` → its target module (section 6). Show it to Adil and wait for an OK.
 5. **Delete before you move** (section 6, step 2).
-6. **No new features during the split.** Only the contracts in sections 3–4 (schemas, store, log) get written, because modules need something to talk through.
+6. **No new features inside a split commit.** Features get their own commits and their own module under `src/`.
 7. **Tools never call each other.** They read and write the World and You (section 2). If two tools seem to need a direct call, the missing piece belongs in World, You or a shared mechanism.
 
 ---
@@ -28,7 +28,7 @@ These ten situations are the acceptance test for every design choice below. If a
 4. **A mistake.** He misses Q14 in a set. One key logs it, it comes back on schedule, and drills, Me and the picker all change — with no "set → drill" code anywhere.
 5. **A tool added later** (say a History "Before or after?" drill). On day one it uses the events, dates and history that already exist.
 6. **Mock.** 30-question NUET set, pencil-only. He crosses out B with the pen, time runs out on Q27, he finishes it as overtime. Blind Review writes in the second colour without touching first-pass ink; Reveal shows W→R and R→W. Panic fills in the last minute count for the mock score only.
-7. **Theme drill.** √72: typing `2√18` gives "simplify further"; `6√2` moves on with no Enter. A miss comes back inside the round but does not go into FSRS.
+7. **Theme drill.** √72: writing `2√18` with the pen gives "simplify further"; `6√2` moves on with no Enter. A miss comes back inside the round but does not go into FSRS.
 8. **PDF on iPad.** A 20-page paper: he covers the answer key and writes in the margins. Zooming keeps the covers exactly over the answers; Safari doesn't run out of memory.
 9. **Room.** A friend solves the same question blind; afterwards their sheet slides in next to his. His personal board is untouched; his undo never removes their strokes.
 10. **History from zero.** He reads a period with no test, writes on it, hides it, writes down what he remembers, checks it in the second colour.

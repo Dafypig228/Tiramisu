@@ -2,7 +2,7 @@
 
 This file is the vision. `ARCHITECTURE.md` is how it's built. If you only skim one, skim this one, then open the architecture section you need.
 
-Owner: **Adil** (GitHub Dafypig228). Repo: `satwhiteboard`. Plain JS, GitHub Pages + Supabase. He builds it for himself first; friends use it too.
+Owner: **Adil** (GitHub Dafypig228). Repo: `Dafypig228/Tiramisu` (the folder on his laptop is `satwhiteboard`). Plain JS, GitHub Pages + Supabase. He builds it for himself first; friends use it too.
 
 ---
 
@@ -13,13 +13,13 @@ Adil shouldn't have to say this every session.
 **Big files: grep, then read a slice.** `app.js` (~4.7k lines), `index.html` (~1k), `ARCHITECTURE.md`, `MAP.md`. Find the section or the symbol first (`grep -n`), then read it with an offset and a limit. Never read one of them whole unless the task really is the whole file.
 
 **Catching up at the start of a session**, without being asked:
-1. `git log --oneline v29-baseline..HEAD` — every move so far, newest first.
-2. The current step in `ARCHITECTURE.md` §6 only, not all twelve.
-3. The section of `MAP.md` for the module being moved, not the whole map.
+1. `git log --oneline -20` — what changed last, newest first.
+2. The top comment of the `src/` file you're about to touch. It says what the module does and what it must not do.
+3. Only when continuing the `app.js` split: the current step in `ARCHITECTURE.md` §6 and that module's section of `MAP.md`.
 
 That's enough. Don't re-read the vision or re-derive the plan.
 
-**On compaction, keep:** the active §6 step and what's left in it, the latest commit, the decisions still open, and whether the checks and the by-hand test pass last ran clean.
+**On compaction, keep:** what's being built and what's left in it, the latest commit, the decisions still open, and whether the checks and the by-hand test pass last ran clean.
 
 ---
 
@@ -98,9 +98,9 @@ The ten concrete situations in `ARCHITECTURE.md` §1 are the acceptance test for
 
 ## 6. Decisions already made (don't re-propose the rejected ones)
 
-**In:** Blind Review in a second ink colour; answers revealed at the end of a set, not per question; small sets (5 by default); W→R / R→W counts; one-key error log that also takes slow or lucky questions; FSRS (via ts-fsrs) on all reviewable material, not just wrong questions; theme drills (√72 → 6√2, LCM/HCF, fast arithmetic, history equivalents) — typed answers, no Enter, misses return inside the round; cold sets and pre-questions as selection rules; twin questions; "same trap twice"; crossed-out-right-answer from a pen stroke; tab-away log; stuck pin; replay at real pace with a scrub bar; first try vs redo side by side; exam profiles driving every limit; NUET pencil-only exam mode; overtime marked; panic fills count for the mock score only; Me page where every number opens down to its questions; lazy notes that follow the thing they're about; PDF Desk (cover answers, write on pages — a separate feature from how questions are stored); Study/Guide view; Print Packet PDF; co-study / rooms; recommendations / Me home; tool circle (marking menu); one gesture rulebook; options that always shuffle (numbers stay ascending, "Neither…" stays last).
+**In:** Blind Review in a second ink colour; answers revealed at the end of a set, not per question; small sets (5 by default); W→R / R→W counts; one-key error log that also takes slow or lucky questions; FSRS (via ts-fsrs) on all reviewable material, not just wrong questions; theme drills (√72 → 6√2, LCM/HCF, fast arithmetic, history equivalents) — answers written with the pen and read by the site, misses return inside the round; cold sets and pre-questions as selection rules; twin questions; "same trap twice"; crossed-out-right-answer from a pen stroke; tab-away log; stuck pin; replay at real pace with a scrub bar; first try vs redo side by side; exam profiles driving every limit; NUET pencil-only exam mode; overtime marked; panic fills count for the mock score only; Me page where every number opens down to its questions; lazy notes that follow the thing they're about; PDF Desk (cover answers, write on pages — a separate feature from how questions are stored); Study/Guide view; Print Packet PDF; co-study / rooms; recommendations / Me home; tool circle (marking menu); one gesture rulebook; options that always shuffle (numbers stay ascending, "Neither…" stays last).
 
-**Out:** Name-the-Type rounds; Booklet Margin; the `ai-tutor` function (delete it); endurance curve; time-vs-result grid; voice recording and webcam; zero-click start; recall-first formula cards; spot-the-planted-slip; separate bubble sheet; time-tinted ink; hold-a-key temporary tools; 1€/perfect-freehand smoothing; geometry-marks tools; scroll zoom over figures; Goodnotes-style zoom window; booklet-sized scratch area; N-of-1 strategy experiments; argument-map layer; confusable pairs; expressive-writing box; manual "wrong cards" fixing; importing his old Telegram log; running checks in WebKit; standalone app window; linking with Academia.
+**Out:** Name-the-Type rounds; Booklet Margin; an AI tutor (the `ai-tutor` function is deleted); endurance curve; time-vs-result grid; voice recording and webcam; zero-click start; recall-first formula cards; spot-the-planted-slip; separate bubble sheet; time-tinted ink; hold-a-key temporary tools; 1€/perfect-freehand smoothing; geometry-marks tools; scroll zoom over figures; Goodnotes-style zoom window; booklet-sized scratch area; N-of-1 strategy experiments; argument-map layer; confusable pairs; expressive-writing box; manual "wrong cards" fixing; importing his old Telegram log; running checks in WebKit; standalone app window; linking with Academia.
 
 The full list with reasons lives in the chat history he keeps (`chat.md`, outside the repo). If something isn't listed here, ask him rather than assume.
 
@@ -108,11 +108,11 @@ The full list with reasons lives in the chat history he keeps (`chat.md`, outsid
 
 ## 7. Project rules for code
 
-- **No build step.** Native ES modules on GitHub Pages. Every external library is a browser-ready bundle committed in `vendor/` (like `vendor/katex`, `vendor/supabase`). No bare `import … from 'ts-fsrs'`. Applies to ts-fsrs, pdf.js, JSZip, pdf-lib, MiniSearch and anything later. Only Desmos stays remote, loaded on first use.
+- **No build step.** Native ES modules on GitHub Pages. Every external library is a browser-ready bundle committed in `vendor/` (like `vendor/katex`, `vendor/supabase`). No bare `import … from 'ts-fsrs'`. Applies to ts-fsrs, pdf.js, JSZip, pdf-lib, MiniSearch and anything later. Only Desmos stays remote. Not true yet: Desmos still loads at page start (`index.html`) and `lottie-web` comes from a CDN (`app.js`, `loadLottie`).
 - **No API keys in the client.** AI calls go through a Supabase Edge Function.
 - **The repo is served publicly by GitHub Pages.** His PDFs, photos, backups and test-derived files must never be committed (see `.gitignore`). The benchmark `tools/bench/people-linking-ru-kz.json` contains text from his files and is local only.
 - **Deleting files** in his folder is off by default; move things to `_to_delete/` and tell him, or ask for delete permission.
-- Splitting `app.js` and everything structural: follow `ARCHITECTURE.md` §0 and §6 exactly (map first, one move per commit, no behaviour change).
+- Splitting `app.js` and everything structural: follow `ARCHITECTURE.md` §0 and §6 exactly (map first, one move per commit, no behaviour change). New features don't wait for the split; they go in their own module under `src/`.
 
 ---
 
@@ -120,11 +120,8 @@ The full list with reasons lives in the chat history he keeps (`chat.md`, outsid
 
 - `ARCHITECTURE.md` — the ten situations, World / You / Desk / Tools, the five mechanisms (M1–M5), the five data decisions (D1–D5), the ink model, the ingest spec per format with measured results, the contracts, and the `app.js` split.
 - `tools/bench/` — the 43-case RU/KZ people-linking benchmark (local only) and `score.mjs`. Any AI model used at upload must pass it.
-- `tools/check_cards.js` — card checks.
+- `src/` — `core/` (accounts, sync, settings, exam profiles), `world/` (banks, NUET, PDF ingest), `you/` (the log), `desk/` (board, ink, solving card, sets, pause menu, tool wheel, PDF Desk), `features/` (drills, PDF upload).
+- `tools/check.mjs` — run before every commit; CI runs it too.
 - `MAP.md` — the split map (function → module). It lists what is **still** in `app.js`, so a module that has moved out is not in it any more.
 
-**Status (1 Dec 2026):** the split is running. Steps 1–6 are done (leftovers deleted, the Supabase fix live, `MAP.md`
-written, the contracts and `tools/check.mjs` in CI, the leaf code in `core/`). Step 7 moved the banks behind
-`world/catalog.js` and the device-local NUET bank behind `world/nuet.js`. Step 8 is running: smart snap is `desk/snap.js`, and
-`desk/board.js` owns `objects`, save/load behind a Surface descriptor (legacy keys kept) and the undo stack.
-Next in step 8: the camera, then the renderer and the pointer input. `app.js` is down from 4771 lines to 4493.
+**Status:** the split stopped partway through step 8 on 1 Dec 2026. Since then the work has been features. For what's built, trust `git log` and `src/`, not a list here.

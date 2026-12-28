@@ -122,7 +122,7 @@ Three modules have left and are not below any more:
 - `src/features/drills/` — new, not moved out of `app.js`: the pen theme drills
   (`drills.js` the screen, `reader.js` the handwriting reader, `items.js` the generators).
   `app.js` only creates it next to the Pause menu and passes `openDrills` to `createPause`.
-  His handwriting seed is `data/local/hand-seed.js`, gitignored and optional.
+  His handwriting seed is `src/features/drills/hand-seed.js`, committed on purpose.
 
 `core/errors`, `core/version` and `core/flags` are named in step 6 but do not
 exist in `app.js`, so there is nothing to move into them and no file was made.

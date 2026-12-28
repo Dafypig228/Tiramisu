@@ -5,7 +5,7 @@
  * The reading logic is the tested prototype (drills-ref/rec.js), unchanged. What is
  * added is only keeping his own samples: they live in localStorage (`tira.hand`) as
  * integer arrays, at most MAX_PER_SYMBOL per symbol (oldest dropped), and the first
- * time there are none, the local seed (data/local/hand-seed.js, never committed) is
+ * time there are none, the seed next to this file (hand-seed.js) is
  * learned. With no samples and no seed the reader falls back to its built-in shapes.
  * No DOM at import time (tools/check.mjs imports this file in Node).
  */
