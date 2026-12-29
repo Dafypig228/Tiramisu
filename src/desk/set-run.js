@@ -240,7 +240,7 @@ const IC = {
  * @param {(id: string, w: number, h: number) => Promise<HTMLCanvasElement|null>} deps.inkThumb
  * @param {{on: (c: string) => void, off: () => void}} deps.ink  the pen's second colour
  * @param {{getState: () => Object|null, hide: () => void, show: (q: Object, o?: Object) => void}} deps.solve
- * @param {(q: Object, ok: boolean, shown: string) => void} deps.record   quiet, first try of its own
+ * @param {(q: Object, ok: boolean, shown: string, info: {set?: string, ms: number, seq?: string[], br?: {pick: string|null, ok: boolean}}) => void} deps.record   quiet, first try of its own; info goes to the log
  * @param {(id: string, patch: Object) => void} deps.saveProgress
  * @param {(el: Element) => void} deps.renderMath
  * @param {(s: string) => void} deps.toast
@@ -415,11 +415,12 @@ export function createSetRun(deps) {
   }
 
   /* ---------- start / finish ---------- */
-  async function start() {
+  /** @param {string[]} [chosen] a set of exactly these questions (the Me page), instead of five from the list */
+  async function start(chosen) {
     if (S) return;
-    const ids = pickSet(deps.pool(), deps.progress(), SET_SIZE, rnd);
+    const ids = Array.isArray(chosen) ? chosen.filter((id) => deps.indexOf(id) >= 0) : pickSet(deps.pool(), deps.progress(), SET_SIZE, rnd);
     if (ids.length < 2) { deps.toast('Not enough questions in this list for a set'); return; }
-    S = { v: 1, exam: deps.exam(), ids, recs: {}, phase: 'play', cur: 0, brIds: [], brCur: 0, review: [], total: 0, revealed: false };
+    S = { v: 1, sid: `set-${now().toString(36)}`, exam: deps.exam(), ids, recs: {}, phase: 'play', cur: 0, brIds: [], brCur: 0, review: [], total: 0, revealed: false };
     ids.forEach((id) => { S.recs[id] = newRec(id); });
     recEnter(rec(ids[0]), now());
     save(); paintBar();
@@ -467,7 +468,7 @@ export function createSetRun(deps) {
         const q = deps.question(id), r = rec(id);
         if (!q) continue;
         const ok1 = isRight(q, r.pick);
-        deps.record(q, ok1, r.pick == null ? '' : String(r.pick));
+        deps.record(q, ok1, r.pick == null ? '' : String(r.pick), { set: S.sid, ms: r.ms, ...(r.seq.length > 1 ? { seq: r.seq.slice() } : {}), ...(r.br ? { br: { pick: r.br.pick, ok: isRight(q, r.br.pick) } } : {}) });
         if (r.br) deps.saveProgress(id, { br: { pick: r.br.pick, outcome: outcomeOf(ok1, isRight(q, r.br.pick)), at: now() } });
       }
     }
@@ -585,6 +586,8 @@ export function createSetRun(deps) {
     active: () => !!S,
     phase: () => (S ? S.phase : null),
     start, resume, showOpts, leave,
+    /** Another page is over the board: the time does not run. */
+    hold(on) { if (!S || S.phase !== 'play') return; const r = rec(S.ids[S.cur]); if (on) recHide(r, now()); else { recShow(r, now()); lastTick = now(); } save(); },
     /** Level labels ("Medium #10") stay off every screen while a set is open, through reveal. */
     hidesDifficulty: () => !!S,
     numLabel: (q) => numLabel(q, !!S),

@@ -1,0 +1,2 @@
+Fredoka, Caveat and Nunito are under the SIL Open Font License 1.1 (https://openfontlicense.org).
+Caveat: Copyright 2014 The Caveat Project Authors. Nunito: Copyright 2014 The Nunito Project Authors.

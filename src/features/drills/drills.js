@@ -236,7 +236,7 @@ export function createDrills(deps) {
     Object.assign(S, { phase: 'end', now: t, ink: [], tags: [], pending: false });
   }
   function log(result, it, skill, ms, read) {
-    appendLog(storage, 'drill.answer', it.key, { set: `drill-${dayKey()}-r${S.round}`, result, data: { skill, ms: Math.round(ms), read, lvl: it.lvl, mode: S.mode, help: S.shown } });
+    appendLog(storage, 'drill.answer', it.key, { set: `drill-${dayKey()}-r${S.round}`, result, data: { skill, q: it.q, ms: Math.round(ms), read, lvl: it.lvl, mode: S.mode, help: S.shown } });
   }
   // result: 'correct' | 'skipped'
   function finish(result, wrote) {
@@ -834,9 +834,9 @@ export function createDrills(deps) {
   }
 
   /* ---------- open / close ---------- */
-  async function open() {
+  async function open(skill) {
     if (S) return;
-    S = newState();                              // claim the screen first: a second click while the reader loads does nothing
+    S = newState(); if (SKILL_NAMES.includes(skill)) S.chosen = skill; // claim the screen first: a second click while the reader loads does nothing
     if (!readerReady) { await initReader(storage); readerReady = true; }
     if (!S) return;                              // closed while the reader loaded
     if (deps.inkColors) { const c = deps.inkColors(); if (c && c[0]) S.color = c[0]; }

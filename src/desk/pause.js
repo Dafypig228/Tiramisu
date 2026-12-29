@@ -113,7 +113,7 @@ export function createPause(deps) {
       { id: 'drills', name: 'Drills', tier: 1, fact: '', glyph: '\u221a', big: '\u221a' },
       { ...todo('boards', 'Boards', 1, '\u25a4'), big: '38' },
       todo('library', 'Library', 2, 'L'),
-      todo('me', 'Me', 2, 'Me'),
+      { id: 'me', name: 'Me', tier: 2, fact: '', glyph: 'Me', big: 'Me' },
       { id: 'settings', name: 'Settings', tier: 3, fact: '', glyph: '\u2699', big: '' },
     ];
   }
@@ -393,9 +393,9 @@ export function createPause(deps) {
         const keys = q.type === 'mcq' ? Object.keys(q.choices || {}) : [];
         if (keys.length) { const row = h('div', 'pz-cchoices'); keys.forEach((k) => row.append(h('span', 'pz-cch', { text: k }))); mid.append(row); }
       }
-    } else if (w.todo || w.id === 'drills') {
-      kick.textContent = w.todo ? 'no screen yet' : 'write the answer with the pen';
-      note.textContent = w.todo ? 'not done yet' : '3 rounds a day';
+    } else if (w.todo || w.id === 'drills' || w.id === 'me') {
+      kick.textContent = w.todo ? 'no screen yet' : w.id === 'me' ? 'passport, today, diagnostics' : 'write the answer with the pen';
+      note.textContent = w.todo ? 'not done yet' : w.id === 'me' ? '' : '3 rounds a day';
       mid.innerHTML = PREVIEWS[w.id] || '';
     } else {
       const s = data.settings;
@@ -416,6 +416,7 @@ export function createPause(deps) {
   function act(id) {
     if (id === 'settings') { deps.openSettings(); return; }
     if (id === 'drills') { deps.openDrills(); return; }
+    if (id === 'me') { deps.openMe(); return; }
     const d = readData()[id];
     if (!d.q) { if (id === 'nuet') deps.openAddNuet(); return; }
     if (d.here) return;                          // already on that side: just back to the board

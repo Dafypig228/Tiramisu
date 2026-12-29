@@ -127,6 +127,7 @@ Start with verbs: `set.start`, `set.end`, `q.open`, `q.pick`, `q.change`, `q.fla
 
 - The log is for analytics and history. Current state (boards, objects, FSRS state) is stored as normal records, not rebuilt from the log.
 - Every log entry has a schema version.
+- Written by `src/you/record.js`, one record per device per day (`log:<device>:<day>`) in the synced store, so two devices never overwrite each other. `q.pick` = a checked answer (`data.ms`, `data.n` = which go on that visit, `attempt` = which visit), `q.open` = time on a question left unanswered.
 - Every number on Me is computed from log entries the user can open.
 - Panic fills: a pick that is both fast and in the last 1–2 minutes of a section, or made with a "fill the rest" button, is `q.fill`. It counts for the mock score and nothing else.
 

@@ -559,6 +559,13 @@
     @media (prefers-reduced-motion: reduce) { .d-draw,.d-fade,.d-rough,.d-clean,.d-hold,.d-pan,.d-dot,.d-type,.d-typed { animation:none !important; } .d-draw { stroke-dashoffset:0; } .d-rough,.d-type,.d-hold { opacity:0; } }
     /* narrower screens: names stay on tools; top labels fold first */
     @media (max-width:1180px) { .bar-tr .kc, .bar-tc .kc, #reactBtn .lbl, .logo-word, .bar-bl #boardZoomOut, .bar-bl #boardZoomReset, .bar-bl #boardZoomIn, .bar-bl .sep { display:none; } #keysHelpBody { grid-template-columns:1fr 1fr; } #keysHelpBody > :last-child { grid-column:1/-1; } }
+    /* The top bars make room for each other, one step at a time (src/ui/fit-bars.js) */
+    #qNavTopic { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    body.fit1 .bar-tr .kc, body.fit1 #reactBtn .lbl { display:none; }
+    body.fit2 #qNavTopic { max-width:132px; }
+    body.fit3 .logo-word, body.fit3 #openRoomBtn .lbl { display:none; }
+    body.fit4 .bar-tr .lbl { display:none; } body.fit4 .bar-tr .tbtn { padding:0 9px; }
+    body.fit5 .bar-tl .sep, body.fit5 .bar-tr .sep { display:none; } body.fit5 #qNavTopic { max-width:84px; }
     .tgroup { display:flex; align-items:center; gap:4px; border-radius:12px; }
     #timerBar.up { background:var(--k); } #timerBar.up .tbtn { color:var(--wh); }
     .people:empty, .people:empty + .sep { display:none; }
@@ -1236,6 +1243,6 @@
 <script src="data/q_cb_algebra.js"></script>
 <script src="data/q_cb_adv_math.js"></script>
 <script src="data/q_cb_psda.js"></script>
-<script type="module" src="app.js?v=29"></script>
+<script type="module" src="app.js?v=30"></script>
 </body>
 </html>

@@ -608,6 +608,60 @@ checked++;
   expect('the log writer refuses an entry the contract rejects', logmod.appendLog(mem, 'drill.answer', '√8', { result: 'maybe' }) === null);
 }
 
+// ---- the recorder: what he did, written once, on every device (src/you/record.js) ----
+{
+  const R = await import(pathToFileURL(join(root, 'src/you/record.js')).href);
+  const L = await import(pathToFileURL(join(root, 'src/you/log.js')).href);
+  const mkKv = (m = new Map()) => ({ m, get: async (k) => { await 0; return m.has(k) ? JSON.parse(m.get(k)) : null; }, set: async (k, v) => { await 0; m.set(k, JSON.stringify(v)); }, keys: async () => [...m.keys()] });
+  const mkSt = (d = {}) => ({ d, getItem: (k) => d[k] ?? null, setItem: (k, v) => { d[k] = v; } });
+  let t = new Date(2026, 11, 29, 23, 50).getTime();
+  const mk = (kv, st, warn) => R.createRecorder({ kv, storage: st, now: () => t, warn: warn || (() => {}) });
+  const Q = { id: 'q1', topic: 'Algebra', difficulty: 'Hard' }, X = { ok: true, shown: 'B', again: false, ms: 60000, exam: 'nuet' };
+  const kv = mkKv(), a = mk(kv, mkSt()); await a.ready;
+
+  a.opened(); t += 60000;
+  const w = a.answered(Q, { ...X, ok: false, shown: 'A' }); t += 20000;
+  const w2 = a.answered(Q, { ...X, again: true, ms: 80000 });
+  expect('first try and the second go on one visit share attempt 1', w.attempt === 1 && w.data.n === 1 && w.result === 'wrong' && w2.attempt === 1 && w2.data.n === 2 && w2.result === 'correct');
+  t += 86400000; a.opened(); t += 30000;
+  expect('the next visit is attempt 2', a.answered(Q, { ...X, ms: 30000 }).attempt === 2);
+  const o1 = a.answered({ id: 'old' }, { ...X, before: { solved: true } }), o2 = a.answered({ id: 'old' }, { ...X, before: { solved: true } });
+  expect('a question solved before the log began is never called a first try', o1.attempt === 2 && o1.data.old === true && o2.attempt === 3 && !o2.data.old);
+  expect('a blank in a set is skipped, not wrong', a.answered({ id: 'b' }, { ...X, ok: false, shown: '', set: 'set-1' }).result === 'skipped');
+  await a.flush();
+  expect('one record per day, and every entry passes the contract', kv.m.size === 2 && [...kv.m.keys()].every((k) => k.startsWith('log:' + a.device + ':2026-12-')) && L.validate(a.all()).ok);
+
+  const b = mk(kv, mkSt({ 'tira.dev': 'ipad' })); await b.ready;
+  expect('another device knows the earlier tries', b.answered(Q, X).attempt === 3);
+  await b.flush();
+  expect('and writes its own record', [...kv.m.keys()].filter((k) => k.startsWith('log:ipad:')).length === 1);
+  const before = a.all().length; await a.pulled([...kv.m.keys()]);
+  expect('what it wrote arrives here once', a.all().length === before + 1 && a.answered(Q, X).attempt === 4);
+  await a.flush();
+
+  const st = mkSt({ 'tira.dev': 'lap' }), kv2 = mkKv(), t1 = mk(kv2, st), t2 = mk(kv2, st); await t1.ready; await t2.ready;
+  t1.answered({ id: 'x' }, X); await t1.flush(); t2.answered({ id: 'y' }, X); await t2.flush(); t1.answered({ id: 'z' }, X); await t1.flush();
+  expect('two tabs on one device do not erase each other', JSON.parse([...kv2.m.values()][0]).length === 3);
+  const mine = [...kv2.m.keys()][0]; await kv2.set(mine, JSON.parse(kv2.m.get(mine)).slice(0, 1)); await t1.pulled([mine]);
+  expect('an older copy of this day coming back loses nothing', JSON.parse(kv2.m.get(mine)).length === 3);
+
+  const sd = mkSt(); L.appendLog(sd, 'drill.answer', '√72', { result: 'correct', data: { skill: 'Surds', ms: 3100 } }); L.appendLog(sd, 'drill.answer', '√8', { result: 'wrong', data: { skill: 'Surds', ms: 900 } });
+  const kv3 = mkKv(), d = mk(kv3, sd); await d.ready; await d.flush();
+  expect('drill answers move into the synced store once', d.all().length === 2 && sd.d['tira.log'] === '[]');
+  await d.absorb(); expect('and only once', d.all().length === 2);
+  const sd2 = mkSt(); L.appendLog(sd2, 'drill.answer', '√72', { result: 'correct' });
+  const dead = mk({ get: async () => null, set: async () => {}, keys: async () => [] }, sd2); await dead.ready; await dead.flush();
+  expect('a store that does not keep anything never costs the drill list', JSON.parse(sd2.d['tira.log']).length === 1);
+  const bad = mk({ get: async () => { throw new Error('x'); }, set: async () => { throw new Error('x'); }, keys: async () => { throw new Error('x'); } }, mkSt());
+  await bad.ready; expect('a broken store never throws at an answer', !!bad.answered(Q, X)); await bad.flush();
+
+  const id = R.createIdle(300000); id.reset(1); id.touch(100001); id.touch(1000001);
+  expect('fifteen minutes of nothing count as five', id.ms(1000001) === 600000);
+  id.away(1010001); expect('a hidden tab is not counted twice', id.ms(9000000) === 600000); id.back(9000000); expect('and it goes on after', id.ms(9000100) === 600000);
+  a.opened(); t += 10000; expect('a glance at a question is not written down', a.left(Q, 10000, 'sat') === null);
+  t += 50000; expect('a minute on it without an answer is', a.left(Q, 60000, 'sat', ['Timur']).data.with[0] === 'Timur');
+}
+
 // ---- 6. the card checks ----
 try {
   execFileSync(process.execPath, [join(root, 'tools/check_cards.js')], { stdio: 'pipe', cwd: root });

@@ -725,8 +725,10 @@ export function createSolveMath(deps) {
     /** What is on the card now, for a run to keep: the pick or typed value, and which options are crossed (by button or by pen). */
     getState() {
       if (!S) return null;
-      return { pick: S.pick, val: S.val, grid: S.grid, xCrossed: [...S.xCrossed], crossed: vals().map((v) => v[0]).filter((l) => isCrossed(l)) };
+      return { id: S.q.id, run: !!S.run, done: !!S.status, ms: S.run ? null : elapsedMs(S), pick: S.pick, val: S.val, grid: S.grid, xCrossed: [...S.xCrossed], crossed: vals().map((v) => v[0]).filter((l) => isCrossed(l)) };
     },
+    /** Another page is over the board: the clock waits, like a hidden tab. */
+    hold(on) { if (!S || S.run || S.tEnd) return; if (on) clockPause(S, Date.now(), true); else clockResume(S, Date.now(), true); paintClock(); },
     /** For tests and the room: who is open. */
     question: q,
     calm,

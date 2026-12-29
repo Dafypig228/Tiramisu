@@ -120,6 +120,7 @@ The full list with reasons lives in the chat history he keeps (`chat.md`, outsid
 
 - `ARCHITECTURE.md` — the ten situations, World / You / Desk / Tools, the five mechanisms (M1–M5), the five data decisions (D1–D5), the ink model, the ingest spec per format with measured results, the contracts, and the `app.js` split.
 - `tools/bench/` — the 43-case RU/KZ people-linking benchmark (local only) and `score.mjs`. Any AI model used at upload must pass it.
+- `me/` — the Me page (passport, today, diagnostics, drills). Its own document, opened in a frame over the board by `src/you/me.js`; it counts from the log and never makes a number up. `me/js/data.js` is where the numbers come from.
 - `src/` — `core/` (accounts, sync, settings, exam profiles), `world/` (banks, NUET, PDF ingest), `you/` (the log), `desk/` (board, ink, solving card, sets, pause menu, tool wheel, PDF Desk), `features/` (drills, PDF upload).
 - `tools/check.mjs` — run before every commit; CI runs it too.
 - `MAP.md` — the split map (function → module). It lists what is **still** in `app.js`, so a module that has moved out is not in it any more.

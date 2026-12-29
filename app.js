@@ -17,6 +17,7 @@ import { drawTextBlock, textBlock } from './src/desk/text.js';
 import { buildCatalog } from './src/world/catalog.js';
 import { createPause } from './src/desk/pause.js';
 import { createToolWheel } from './src/desk/tool-wheel.js';
+import { fitBars } from './src/ui/fit-bars.js';
 import { createSolveMath } from './src/desk/solve-math.js';
 import { createDrills } from './src/features/drills/drills.js';
 import { createSetRun } from './src/desk/set-run.js';
@@ -25,6 +26,8 @@ import { loadNuetQuestions, nuetAll, nuetDel, nuetGet, nuetPut, nuetToQ } from '
 // accounts + sync (new behaviour lives in core/; app.js only wires it)
 import * as changes from './src/core/changes.js';
 import { idbGet, idbKeys, idbSet } from './src/core/db.js';
+import { createMe } from './src/you/me.js';
+import { createRecorder } from './src/you/record.js';
 import { loadWorldQuestions } from './src/world/ingest/store.js';
 import { ingestPdfs } from './src/features/ingest/pdf-upload.js';
 import { groupByPaper, nuetMatch, paperChips, paperKeyOf, parseSearch, qnOf } from './src/world/ingest/picker.js';
@@ -249,6 +252,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
     onApplied: async (info) => {
       try {
         if (deskState.onSynced) { const ks = info.kv.filter(k => k.startsWith('pdfink:') || k.startsWith('pdfsplit:')); if (ks.length) deskState.onSynced(ks); } // ink on a paper that is open on the Desk
+        if (info.kv.some(k => k.startsWith('log:'))) recorder.pulled(info.kv); // answers from another device
         if (info.kv.some(k => k.startsWith('world:'))) { // an ingested paper arrived from another device
           if (await loadWorldQuestions(QUESTIONS, { get: idbGet, keys: idbKeys })) {
             try { QUESTIONS.forEach(q => { if (!TOPICS.includes(q.topic)) TOPICS.push(q.topic); }); } catch (e) {}
@@ -948,6 +952,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
     if (hasLoadedCurrentQ && QUESTIONS.length && currentQ().id !== 'empty') {
       await saveWorkspace();
     }
+    if (idx !== currentIndex) logLeft();
     hasLoadedCurrentQ = false;
     currentIndex = QUESTIONS.length ? (idx + QUESTIONS.length) % QUESTIONS.length : 0;
     const q = currentQ();
@@ -965,6 +970,7 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
     /* END NUET */
     if (window.__tiramisuFeel) animateCard();
     missedThisVisit = false;
+    recorder.opened();
     updateNavText();
     document.getElementById('qPrompt').innerHTML = q.prompt;
 
@@ -1074,7 +1080,35 @@ import { createPdfFiles, opfsStore } from './src/desk/pdf/files.js';
   // Wrong list: a wrong answer puts the question on it. It comes off only when the question
   // is answered correctly on the FIRST try of a later visit (so A-B-C-D guessing doesn't clear it).
   let missedThisVisit = false;
-  function recordAnswer(q, correct, shown, quiet) {
+  /* ---- the log: every answer with its time, how long it took and whether it was the first try (src/you/record.js) ---- */
+  const recorder = createRecorder({ kv: { get: idbGet, set: idbSet, keys: idbKeys }, storage: localStorage });
+  let answeredThisVisit = false;
+  const withMe = () => (roomChannel ? Object.values(people).filter(p => p.cid !== clientId && (p.presence || Date.now() - p.t < 30000)).map(p => p.name).filter(Boolean) : []);
+  function logAnswer(q, ok, shown, info) {
+    try {
+      const { set, ms, ...extra } = info || {};
+      const s = solve.getState();
+      recorder.answered(q, { ok, shown: String(shown ?? ''), again: missedThisVisit, before: progress[q.id], exam: examOf(q), people: withMe(),
+        ms: info ? ms : s && s.id === q.id ? s.ms : null, set,
+        extra: info ? extra : { ink: objects.some(o => o.type === 'stroke' && !o.optMark) ? 1 : 0, ...(filterTopic !== 'ALL' ? { own: 1 } : {}) } });
+      answeredThisVisit = true;
+    } catch (e) { console.warn('[log]', e); } // the history must never stop an answer
+  }
+  /** Called when the open question is about to change, or the page is closing. */
+  function logLeft() {
+    try {
+      const s = hasLoadedCurrentQ && !answeredThisVisit && solve.getState();
+      if (s && !s.run && s.id === currentQ().id) recorder.left(currentQ(), s.ms, examOf(currentQ()), withMe());
+      answeredThisVisit = false;
+    } catch (e) { console.warn('[log]', e); }
+  }
+  for (const ev of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(ev, () => recorder.idle.touch(Date.now()), { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { recorder.idle.away(Date.now()); recorder.absorb(); } else recorder.idle.back(Date.now());
+  });
+  window.addEventListener('pagehide', logLeft);
+  function recordAnswer(q, correct, shown, quiet, info) {
+    logAnswer(q, correct, shown, info); // the history (src/you/record.js); must run before progress changes
     const st = { ...(progress[q.id] || {}) };
     let kind = null;
     if (correct) {
@@ -4612,7 +4646,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
       off: () => { if (savedInk !== null) { inkColor = savedInk; savedInk = null; applyMyColorVars(); } },
     },
     // His first-pass answer is his first try, and it is recorded once the answers open: quiet, and as a first try of its own.
-    record: (q, ok, shown) => { missedThisVisit = false; recordAnswer(q, ok, shown, true); },
+    record: (q, ok, shown, info) => { missedThisVisit = false; recordAnswer(q, ok, shown, true, info); },
     saveProgress: (id, patch) => { progress[id] = { ...(progress[id] || {}), ...patch }; localStorage.setItem('sat_wb_progress', JSON.stringify(progress)); syncProfileToSupabase(); },
     // A small picture of a question's ink, drawn by the board's own renderer (the same hook the replay uses).
     inkThumb: async (id, w, h) => {
@@ -4644,7 +4678,30 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     openSettings: () => { openSettings('inks'); settingsBackdrop.style.zIndex = '7100'; },
     inkColors: () => [myColor(), ...settings.colors.filter((c) => c.toLowerCase() !== myColor().toLowerCase())],
   });
+  // Open a question from outside the list: a filter that hides it is cleared first.
+  const goToQuestion = (idx) => {
+    if (!inCollection(QUESTIONS[idx])) {
+      filterTopic = 'ALL'; filterDiff = 'all'; filterStatus = 'any';
+      const sel = $('topicSelect'); if (sel) sel.value = 'ALL';
+      document.querySelectorAll('#diffChips .chip-btn').forEach(b => b.classList.toggle('active', b.dataset.diff === 'all'));
+    }
+    return switchQuestion(idx);
+  };
+  const me = createMe({
+    kv: { get: idbGet, set: idbSet, keys: idbKeys }, storage: localStorage, recorder, flush: () => saveWorkspace(),
+    questions: () => QUESTIONS, progress: () => progress, stamp: (id) => changes.stampOf('kv', 'room_LOCAL_q_' + id),
+    exam: () => currentExam, name: () => localStorage.getItem('sat_wb_name') || 'You',
+    ink: { get: () => myColor(), set: (c) => { const old = myColor(); settings.myColor = c; settings.myColorPicked = true; saveSettings(); if (String(inkColor).toLowerCase() === old.toLowerCase()) inkColor = c; renderColorPaletteNew(); applyMyColorVars(); hello(); retrack(); } },
+    cursor: { get: () => myCursorStyle(), set: (k) => { settings.cursorStyle = k; saveSettings(); renderCursorPicker(); setTool(tool, shapeType); } },
+    renderMath, toast,
+    setOpen: () => setRun.active(),
+    startSet: (ids) => setRun.start(ids),
+    openQuestion: (id) => goToQuestion(QUESTIONS.findIndex(q => q.id === id)),
+    openDrill: (k) => drills.open(k),
+    hold: (on) => { if (on) recorder.idle.away(Date.now()); else recorder.idle.back(Date.now()); solve.hold(on); setRun.hold(on); },
+  });
   const pause = createPause({
+    openMe: () => me.open(),
     openDrills: () => drills.open(),
     questions: () => QUESTIONS,
     index: () => currentIndex,
@@ -4663,14 +4720,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     // Same flow as the "Add NUET questions" menu item.
     openAddNuet: () => $('openNuetBtn').click(),
     // Same switch the question list uses. A filter that hides the target is cleared first.
-    goTo: (idx) => {
-      if (!inCollection(QUESTIONS[idx])) {
-        filterTopic = 'ALL'; filterDiff = 'all'; filterStatus = 'any';
-        const sel = $('topicSelect'); if (sel) sel.value = 'ALL';
-        document.querySelectorAll('#diffChips .chip-btn').forEach(b => b.classList.toggle('active', b.dataset.diff === 'all'));
-      }
-      return switchQuestion(idx);
-    },
+    goTo: (idx) => goToQuestion(idx),
     settingsRows: () => [
       { n: 'Scribble erase', on: !!settings.scribbleErase },
       { n: 'Tap to undo', on: !!settings.tapUndo },
@@ -4693,6 +4743,7 @@ function curPayload(extra) { lastCurAt = Date.now(); lastCurWire = { sender: pee
     },
   });
   pause.install();
+  fitBars($('barTL'), $('barTR')); // after the set button and the clock are in them
   /* END P2 */
 
   })();

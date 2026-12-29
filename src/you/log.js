@@ -11,7 +11,8 @@
  * entries here, it does not get shown.
  *
  * Contract, plus the smallest writer (`appendLog` below): one localStorage list on this
- * device. No sync, no reading it back into state. The first writer is the pen drills.
+ * device, used by the pen drills. you/record.js writes everything else, moves that list
+ * into the synced store and is where the whole log is read from.
  */
 
 /** Bumped when the shape of an entry changes. Every entry carries it. */

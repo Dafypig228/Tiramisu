@@ -495,4 +495,25 @@ await test('settings: unchanged settings are not uploaded again', async () => {
   assert.equal(A.uploads.length, n);
 });
 
+await test('answers on two devices on the same day both reach both (src/you/record.js)', async () => {
+  const { createRecorder } = await imp('src/you/record.js');
+  const S = makeServer(), A = await makeDevice('a21', S, 'u1', false), B = await makeDevice('b21', S, 'u1', false);
+  const rec = (dev) => { const r = createRecorder({ kv: { get: (k) => dev.as(async () => (dev.kv.has(k) ? structuredClone(dev.kv.get(k)) : null)), set: (k, v) => dev.write(k, v), keys: async () => [...dev.kv.keys()] },
+    storage: { getItem: (k) => dev.ls.get(k) ?? null, setItem: (k, v) => dev.ls.set(k, v) }, warn: () => {} }); return r; };
+  const a = rec(A), b = rec(B); await a.ready; await b.ready;
+  assert.notEqual(a.device, b.device);
+  const X = { ok: true, shown: 'A', again: false, ms: 1000, exam: 'sat' };
+  a.answered({ id: 'q1' }, X); a.answered({ id: 'q2' }, X); b.answered({ id: 'q3' }, X); await a.flush(); await b.flush();
+  await run(A, () => A.sync.push()); await run(B, () => B.sync.push());
+  await run(A, () => A.sync.pull()); await run(B, () => B.sync.pull());
+  await a.pulled(A.applied.flatMap((i) => i.kv)); await b.pulled(B.applied.flatMap((i) => i.kv));
+  const ids = (r) => r.all().map((e) => e.object).sort().join();
+  assert.equal(ids(a), 'q1,q2,q3'); assert.equal(ids(b), 'q1,q2,q3');
+  // and on: more on the same day after a pull
+  a.answered({ id: 'q4' }, X); await a.flush(); await run(A, () => A.sync.push()); await run(B, () => B.sync.pull());
+  await b.pulled(B.applied.flatMap((i) => i.kv));
+  assert.equal(ids(b), 'q1,q2,q3,q4');
+  assert.equal(b.answered({ id: 'q1' }, X).attempt, 2);
+});
+
 console.log(process.exitCode ? '\nFAILED' : `\nall ${passed} passed`);
